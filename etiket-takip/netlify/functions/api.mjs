@@ -206,6 +206,10 @@ function sheetRef(v) {
   return { id: m[1], tab: str(v.tab, 60) || 'KALAN' };
 }
 
+// Kilit anahtarı: yükleme kimliği (ya da eski kayıtlarda "gün 2026-11-30" / "2026-11-30 08:12")
+const lockKeyOk = (k) => typeof k === 'string' && k.length > 0 && k.length <= 60 && /^[\p{L}\p{N} :._-]+$/u.test(k);
+const lockId = (k) => encodeURIComponent(k).replace(/%/g, '_');
+
 // ------------------------------------------------------------------ yardımcılar
 async function audit(user, action, detail) {
   const month = todayTR().slice(0, 7);
@@ -654,11 +658,40 @@ async function fetchSheetCsv(ref) {
   return csv;
 }
 
-async function getStock() {
+async function getStock(user) {
   const ref = (await getConfig()).settings.stockSheet;
   if (!ref || !ref.id) return json({ configured: false });
   const csv = await fetchSheetCsv(ref);
+  try { await recordStock(parseStockRows(parseCsv(csv)), user ? user.u : '', 'sayfa'); } catch { /* geçmiş kaydı okumayı engellemez */ }
   return json({ configured: true, tab: ref.tab, csv, fetchedAt: nowIso() });
+}
+
+/**
+ * Stok geçmişi: tablo her okunduğunda KALAN değerleri bir öncekinden farklıysa yeni sürüm olarak saklanır
+ * (stockhist/<gün> → { names: {kod: ad}, versions: [{ at, by, src, q: {kod: adet} }] }). Yalnızca okuma kaydıdır.
+ */
+async function recordStock(items, by, src) {
+  const date = todayTR();
+  const q = {}, names = {};
+  for (const it of items) {
+    if (it.qty == null) continue;
+    const code = it.sku || it.name;
+    if (!code) continue;
+    q[code] = (q[code] || 0) + it.qty;
+    if (it.name) names[code] = it.name;
+  }
+  if (!Object.keys(q).length) return;
+  const sig = (o) => JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
+  // Günün ilk okuması her zaman yazılır (önceki günün son sürümüyle farkı ekranda gösterilir); sonrakiler yalnızca değiştiyse
+  await update(`stockhist/${date}`, (cur) => {
+    const h = cur && Array.isArray(cur.versions) ? cur : { names: {}, versions: [] };
+    const last = h.versions[h.versions.length - 1];
+    if (last && sig(last.q) === sig(q)) return undefined;
+    h.names = { ...h.names, ...names };
+    h.versions.push({ at: nowIso(), by: str(by, 60), src, q });
+    if (h.versions.length > 300) h.versions.splice(1, h.versions.length - 300);
+    return h;
+  }, null);
 }
 
 /**
@@ -682,6 +715,7 @@ export async function runDueStockChecks(now = new Date()) {
   let rec;
   try {
     const items = parseStockRows(parseCsv(await fetchSheetCsv(ref)));
+    try { await recordStock(items, '', 'otomatik ' + slot); } catch { /* geçmiş kaydı kontrolü engellemez */ }
     const ctx = createContext(config);
     const day = await getJSON(`day/${date}`);
     const orders = uploadOrder(((day && day.orders) || []).filter((o) => !o.summary));
@@ -698,7 +732,7 @@ export async function runDueStockChecks(now = new Date()) {
   }, {});
   // Eski kayıtları temizle (60 günden eski)
   if (hm >= '17:00') {
-    const old = (await listKeys('stockrun/')).filter((k) => k.slice(9) < addDays(date, -60));
+    const old = [...(await listKeys('stockrun/')).filter((k) => k.slice(9) < addDays(date, -60)), ...(await listKeys('stockhist/')).filter((k) => k.slice(10) < addDays(date, -60))];
     await pmap(old, 6, (k) => del(k));
   }
   return { date, slot, ok: rec.ok };
@@ -832,7 +866,14 @@ export default async (req) => {
     if (path === 'import' && m === 'POST') return await importOrders(req, user);
     if (path === 'orders' && m === 'GET') return await getOrders(url);
     // Stok kontrolü: tablonun KALAN sayfasını CSV olarak okur (yalnızca okuma; tabloya hiçbir şey yazılmaz)
-    if (path === 'stock' && m === 'GET') return await getStock();
+    if (path === 'stock' && m === 'GET') return await getStock(user);
+    if (path === 'stock/history' && m === 'GET') {
+      const date = url.searchParams.get('date');
+      if (!isYmd(date)) throw new HttpError(400, 'Geçersiz tarih');
+      const [h, y] = await Promise.all([getJSON(`stockhist/${date}`), getJSON(`stockhist/${addDays(date, -1)}`)]);
+      const yl = y && y.versions && y.versions.length ? y.versions[y.versions.length - 1] : null;
+      return json({ date, names: { ...((y && y.names) || {}), ...((h && h.names) || {}) }, versions: (h && h.versions) || [], before: yl });
+    }
     if (path === 'stock/runs' && m === 'GET') {
       const date = url.searchParams.get('date');
       if (!isYmd(date)) throw new HttpError(400, 'Geçersiz tarih');
@@ -869,6 +910,44 @@ export default async (req) => {
       await audit(user, 'teslim alan', `${set} siparişe isim yazıldı${cleared ? `, ${cleared} silindi` : ''}${b.summary ? ' — ' + str(b.summary, 200) : ''}`);
       return json({ ok: true, set, cleared });
     }
+    // ---------------------------------------------------------------- kilitli teslim listesi (yazdırılan liste)
+    // lock/<yükleme> → { at, by, meta, lines: [{ store, label, key, karma, refs: [[k, tarih], …] }] }
+    if (path === 'locks' && m === 'GET') {
+      const keys = String(url.searchParams.get('keys') || '').split(',').map((k) => k.trim()).filter(lockKeyOk).slice(0, 60);
+      const vals = await pmap(keys, 8, (k) => getJSON('lock/' + lockId(k)));
+      const map = {};
+      keys.forEach((k, i) => { if (vals[i]) map[k] = vals[i]; });
+      return json({ map });
+    }
+    if (path === 'locks' && m === 'POST') {
+      need(user, 'admin', 'personel');
+      const b = await body(req);
+      const items = (Array.isArray(b.items) ? b.items : []).filter((x) => x && lockKeyOk(x.key) && Array.isArray(x.lines)).slice(0, 60);
+      if (!items.length) throw new HttpError(400, 'Kilitlenecek liste yok');
+      const at = nowIso();
+      const map = {};
+      for (const it of items) {
+        const lines = it.lines.slice(0, 5000).map((l) => ({
+          store: str(l.store, 120), label: str(l.label, 600), key: l.key == null ? null : str(l.key, 600), karma: l.karma == null ? null : str(l.karma, 20),
+          refs: (Array.isArray(l.refs) ? l.refs : []).filter((r) => Array.isArray(r) && typeof r[0] === 'string' && r[0].length <= 200 && isYmd(r[1])).slice(0, 30000).map((r) => [r[0], r[1]]),
+        }));
+        const meta = it.meta && typeof it.meta === 'object' ? { camps: (Array.isArray(it.meta.camps) ? it.meta.camps : []).map((c) => str(c, 80)).slice(0, 50), again: !!it.meta.again, split: !!it.meta.split, min: int(it.meta.min, 1, 1000, 10), reason: str(it.meta.reason, 80) } : {};
+        const rec = { at, by: user.u, meta, lines };
+        await setJSON('lock/' + lockId(it.key), rec);
+        map[it.key] = rec;
+      }
+      await audit(user, 'teslim listesi kilitlendi', `${items.length} yükleme${items[0].meta && items[0].meta.reason ? ' · ' + str(items[0].meta.reason, 80) : ''}`);
+      return json({ map });
+    }
+    if (path === 'locks' && m === 'DELETE') {
+      need(user, 'admin', 'personel');
+      const key = url.searchParams.get('key');
+      if (!lockKeyOk(key)) throw new HttpError(400, 'Geçersiz yükleme');
+      await del('lock/' + lockId(key));
+      await audit(user, 'teslim listesi kilidi kaldırıldı', str(key, 60));
+      return json({ ok: true });
+    }
+
     if (path === 'assign' && m === 'GET') {
       const from = url.searchParams.get('from'), to = url.searchParams.get('to');
       if (!isYmd(from) || !isYmd(to) || from > to) throw new HttpError(400, 'Tarih aralığı geçersiz');

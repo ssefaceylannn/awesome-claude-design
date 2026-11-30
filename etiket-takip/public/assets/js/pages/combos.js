@@ -1,7 +1,7 @@
 // Kombinasyon analizi: yüklenen siparişlerde aynı ürün + adet bileşimleri (≥ eşik ayrı satır,
 // kalanlar "Karma Siparişler"). Mağaza, tarih, yükleme ve yükleme saati ile süzülür.
 // İkinci sekme: Trendyol "Gönderime Hazır" sayfasından kopyalanan grup metnini okur.
-import { html, raw, mount, icon, n, toast, busy, emptyState, rangeLabel, multiSelect, trDateTime, personName, modal } from '../core/ui.js';
+import { html, raw, mount, icon, n, toast, busy, emptyState, rangeLabel, multiSelect, trDateTime, personName, modal, confirmDialog } from '../core/ui.js';
 import { api, state, fetchOrders, getRange } from '../core/api.js';
 import { fold } from '../shared/text.js';
 import { computeOrder } from '../shared/calc.js';
@@ -33,6 +33,10 @@ export default async function combosPage(ctx) {
   let tFrom = '', tTo = '';
   let orders = [], batches = [], result = null, pasted = null;
   let dayOrders = []; // tarih aralığındaki siparişler (yükleme seçilmemişse analiz bunlarla yapılır)
+  // Yükleme seçiliyken her siparişin hangi seçili yüklemeyle geldiği (yeniden gelen sipariş, ilk kaydedildiği
+  // eski yüklemeye değil bu yüklemeye sayılır — teslim listesi yazdırılan listeyle aynı olsun)
+  let upOf = new Map();
+  let locks = {}; // yükleme → kilitli teslim listesi (yazdırılan liste)
   let again = 0; // seçilen yüklemelerde yeniden gelen (daha önce kaydedilmiş) sipariş sayısı
   // Yükleme seçilince varsayılan: yalnızca o yüklemede YENİ kaydedilen siparişler (mükerrerler sayılmaz)
   let withAgain = !!pref.again;
@@ -88,7 +92,17 @@ export default async function combosPage(ctx) {
   $('#tFrom').addEventListener('change', (e) => { tFrom = e.target.value; pickOrders(); });
   $('#tTo').addEventListener('change', (e) => { tTo = e.target.value; pickOrders(); });
   $('#min').addEventListener('change', (e) => { min = Math.max(1, Math.min(999, parseInt(e.target.value, 10) || 10)); e.target.value = min; savePref({ min }); compute(); renderPaste(); });
-  $('#body').addEventListener('click', (e) => { const b = e.target.closest('#teslimSave'); if (b) saveTeslim(b); });
+  $('#body').addEventListener('click', (e) => {
+    const b = e.target.closest('#teslimSave'); if (b) return saveTeslim(b);
+    if (e.target.closest('#teslimLock')) {
+      const has = uploadGroups().some((u) => locks[u.key]);
+      return (has ? confirmDialog('Bu yüklemenin kilitli (yazdırılan) listesi güncel hesapla değiştirilsin mi? Yazdırdığınız kâğıttaki liste farklıysa imzalar onunla eşleşmez.', { title: 'Kilidi güncelle', ok: 'Güncel hesapla kilitle' }) : Promise.resolve(true))
+        .then((ok) => ok && lockCurrent('elle kilitlendi'));
+    }
+    const lv = e.target.closest('[data-live]'); if (lv) { useLive.add(lv.dataset.live); return drawTeslim(); }
+    const ul = e.target.closest('[data-unlock]'); if (ul) return unlock(ul.dataset.unlock);
+    const us = e.target.closest('[data-uselock]'); if (us) { e.preventDefault(); useLive.delete(us.dataset.uselock); return drawTeslim(); }
+  });
   $('#body').addEventListener('change', (e) => { if (e.target.id === 'teslimImport') { const f = [...e.target.files]; e.target.value = ''; importTeslim(f); } });
   $('#again').addEventListener('change', (e) => { withAgain = e.target.checked; savePref({ again: withAgain }); pickOrders(); });
   multiSelect($('#rw'), {
@@ -137,6 +151,7 @@ export default async function combosPage(ctx) {
   async function pickOrders() {
     const seq = ++loadSeq;
     again = 0;
+    upOf = new Map();
     if (!batchIds.length && !tFrom && !tTo) { orders = dayOrders; return compute(); }
     const chosen = rangeBatches().filter((b) => (!batchIds.length || batchIds.includes(b.id)) && (!(tFrom || tTo) || ((!tFrom || hhmm(b.at) >= tFrom) && (!tTo || hhmm(b.at) <= tTo))));
     if (!chosen.length) { orders = []; return compute(); }
@@ -148,7 +163,9 @@ export default async function combosPage(ctx) {
       const pool = dates.length ? await fetchOrders(lo, hi) : [];
       if (seq !== loadSeq || !ctx.isCurrent()) return;
       const byK = new Map(pool.map((o) => [o.k, o]));
-      orders = refs.filter((r) => withAgain || !r.again).map((r) => byK.get(r.k)).filter((o) => o && !o.summary);
+      const used = refs.filter((r) => (withAgain || !r.again) && byK.has(r.k) && !byK.get(r.k).summary);
+      upOf = new Map(used.map((r) => [r.k, r.batch]));
+      orders = used.map((r) => byK.get(r.k));
       again = refs.filter((r) => r.again && byK.has(r.k)).length;
       compute();
     } catch (e) { mount($('#body'), html`<div class="callout err">${icon('alert')}<div class="c">${e.message}</div></div>`); }
@@ -173,7 +190,17 @@ export default async function combosPage(ctx) {
   // ---------------------------------------------------------------- teslim alan (kim yaptı)
   /** Görünen siparişlerin teslim kayıtları (tarih aralığı değiştiyse sunucudan) */
   async function loadAssigns(force = false) {
-    const dates = computedAll.map((c) => c.order.date).filter(Boolean).sort();
+    const seq = loadSeq;
+    await loadLocks();
+    if (seq !== loadSeq || !ctx.isCurrent()) return;
+    const lockDates = Object.values(locks).flatMap((lk) => lk.lines.flatMap((l) => l.refs.map((r) => r[1])));
+    const pool = orderPool();
+    const missing = [...new Set(Object.values(locks).flatMap((lk) => lk.lines.flatMap((l) => l.refs.filter((r) => !pool.has(r[0])).map((r) => r[1]))))].sort();
+    if (missing.length) {
+      try { for (const o of await fetchOrders(missing[0], missing[missing.length - 1])) lockPool.set(o.k, o); } catch { /* numarasız gösterilir */ }
+      if (seq !== loadSeq || !ctx.isCurrent()) return;
+    }
+    const dates = [...computedAll.map((c) => c.order.date), ...lockDates].filter(Boolean).sort();
     if (!dates.length) return drawTeslim();
     const span = `${dates[0]}|${dates[dates.length - 1]}`;
     if (!force && span === assignSpan) return drawTeslim();
@@ -191,13 +218,16 @@ export default async function combosPage(ctx) {
    */
   function uploadGroups() {
     const by = new Map();
+    const bAt = new Map(batches.map((b) => [b.id, b.at]));
     for (const c of computedAll) {
       const o = c.order;
-      const key = o.batch || (o.at ? `${localYmd(o.at)} ${hhmm(o.at)}` : `gün ${o.date}`);
-      if (!by.has(key)) by.set(key, { key, list: [], first: o.at || o.date || '' });
+      const via = upOf.get(o.k);
+      const key = via || o.batch || (o.at ? `${localYmd(o.at)} ${hhmm(o.at)}` : `gün ${o.date}`);
+      if (!by.has(key)) by.set(key, { key, list: [], first: bAt.get(key) || (via ? '' : o.at) || o.date || '' });
       const g = by.get(key);
       g.list.push(c);
-      if ((o.at || '') && (o.at < g.first || !g.first)) g.first = o.at;
+      // Yükleme saati: yüklemenin kendi saati (yeniden gelen siparişin eski kayıt saati değil)
+      if (!bAt.has(key) && !via && (o.at || '') && (o.at < g.first || !g.first)) g.first = o.at;
     }
     return [...by.values()].sort((a, b) => String(a.first).localeCompare(String(b.first)));
   }
@@ -209,8 +239,63 @@ export default async function combosPage(ctx) {
       for (const x of karmaParts(sc.R.karma)) out.push({ up, store: sc.name, label: x.label, key: null, karma: x.key, orders: x.orders, refs: x.groups.flatMap((g) => g.refs) });
     };
     if (sections) { for (const sc of sections) push(sc, null); return out; }
-    for (const up of uploadGroups()) { const n0 = out.length; for (const sc of printSections(up.list)) push(sc, up.key); for (let i = n0; i < out.length; i++) out[i].upAt = up.first; }
+    for (const up of uploadGroups()) {
+      const n0 = out.length;
+      for (const sc of printSections(up.list)) push(sc, up.key);
+      const lk = locks[up.key];
+      if (lk && !useLive.has(up.key)) {
+        // Kilitli: yazdırılan liste aynen kullanılır; güncel hesap farklıysa yalnızca uyarı verilir
+        const cur = out.splice(n0);
+        const pool = orderPool();
+        for (const l of lk.lines) {
+          out.push({ up: up.key, store: l.store, label: l.label, key: l.key, karma: l.karma, orders: l.refs.length, locked: lk,
+            refs: l.refs.map(([k, date]) => pool.get(k) || { k, date, no: '' }) });
+        }
+        lk.changed = lineSig(cur) !== lineSig(out.slice(n0));
+      }
+      for (let i = n0; i < out.length; i++) out[i].upAt = up.first;
+    }
     return out;
+  }
+  const lineSig = (ls) => ls.map((l) => `${l.store}|${l.label}|${l.refs.map((o) => o.k).sort().join(',')}`).sort().join('\n');
+  /** Yüklenmiş bütün siparişler (kilitteki sipariş numaralarını çözmek için) */
+  let lockPool = new Map();
+  function orderPool() {
+    const m = new Map(lockPool);
+    for (const o of dayOrders) m.set(o.k, o);
+    for (const o of orders) m.set(o.k, o);
+    return m;
+  }
+  const useLive = new Set(); // kilidi olsa da güncel hesabı göster (bu oturumda)
+  async function loadLocks() {
+    const keys = uploadGroups().map((u) => u.key).filter(Boolean);
+    if (!keys.length) { locks = {}; return; }
+    try { locks = (await api.get('locks?keys=' + encodeURIComponent(keys.join(',')))).map || {}; } catch { locks = {}; }
+  }
+  /** Yazdırılan teslim listesini yükleme yükleme kilitle (yazdırırken kendiliğinden) */
+  async function lockCurrent(reason, { onlyNew = false } = {}) {
+    const saveLive = new Set(useLive); useLive.clear();
+    const prev = locks; locks = {};
+    const lines = teslimLines();
+    locks = prev;
+    const byUp = new Map();
+    for (const l of lines) { if (!byUp.has(l.up)) byUp.set(l.up, []); byUp.get(l.up).push({ store: l.store, label: l.label, key: l.key, karma: l.karma, refs: l.refs.map((o) => [o.k, o.date]) }); }
+    const meta = { camps: (state.config.campaigns || []).filter((c) => includeRewards && includeRewards.has && includeRewards.has(c.id)).map((c) => c.name), again: withAgain, split: splitOn, min, reason };
+    const items = [...byUp.entries()].filter(([key]) => !(onlyNew && locks[key])).map(([key, ls]) => ({ key, lines: ls, meta }));
+    if (!items.length) { for (const k of saveLive) useLive.add(k); return; }
+    try {
+      const r = await api.post('locks', { items });
+      Object.assign(locks, r.map || {});
+      for (const it of items) saveLive.delete(it.key);
+      toast(`Teslim listesi kilitlendi (${reason})`, 'ok');
+    } catch (e) { toast('Teslim listesi kilitlenemedi: ' + e.message, 'err'); }
+    for (const k of saveLive) useLive.add(k);
+    drawTeslim();
+  }
+  async function unlock(key) {
+    try { await api.del('locks?key=' + encodeURIComponent(key)); delete locks[key]; useLive.delete(key); toast('Kilit kaldırıldı: teslim listesi güncel hesaptan', 'ok'); }
+    catch (e) { toast(e.message, 'err'); }
+    drawTeslim();
   }
   /**
    * Kombinasyon satırlarını teslim alana göre böler: siparişleri farklı kişilere yazılmış satır, her kişi için ayrı
@@ -246,8 +331,23 @@ export default async function combosPage(ctx) {
     const done = teslimRows.filter((r) => r.name).length;
     const multiUp = new Set(teslimRows.map((r) => r.up)).size > 1;
     const upTitle = (r) => { const [d, t] = upWhen(r); return `Yükleme: ${d} ${t}`; };
+    const ups = [...new Set(teslimRows.map((r) => r.up))];
+    const upName = (key) => { const r = teslimRows.find((x) => x.up === key); return r ? upTitle(r) : ''; };
+    const anyLocked = ups.some((k) => locks[k]);
+    const lockInfo = (lk) => `${trDateTime(lk.at)} · ${personName(lk.by)}${lk.meta && lk.meta.reason ? ' · ' + lk.meta.reason : ''}`;
+    const lockBar = html`<div class="card-b stack" style="gap:8px;padding-top:12px;padding-bottom:12px">
+      ${ups.map((k) => {
+        const lk = locks[k];
+        if (lk && !useLive.has(k)) return html`<div class="callout ${lk.changed ? 'warn' : 'info'}" style="margin:0">${icon(lk.changed ? 'alert' : 'shield')}<div class="c"><b>${ups.length > 1 ? upName(k) + ' — ' : ''}Kilitli: yazdırılan liste kullanılıyor (${lockInfo(lk)})</b>${lk.changed ? 'Güncel hesap bu listeden farklı (ör. kampanya/eşleştirme/kural değişti ya da “yeniden gelenleri de say” farklı). İmzalar yazdırılan listeye göre girilir.' : 'Güncel hesap yazdırılan listeyle aynı.'}
+          <div class="row wrap" style="gap:6px;margin-top:6px"><button class="btn sm" data-live="${k}">Güncel hesabı göster</button><button class="btn sm ghost" data-unlock="${k}">Kilidi kaldır</button></div></div></div>`;
+        if (lk) return html`<div class="callout warn" style="margin:0">${icon('alert')}<div class="c"><b>${ups.length > 1 ? upName(k) + ' — ' : ''}Güncel hesap gösteriliyor</b>Bu yüklemenin kilitli (yazdırılan) listesi var: ${lockInfo(lk)}. <a href="#" data-uselock="${k}">Kilitli listeye dön</a></div></div>`;
+        return '';
+      })}
+      ${anyLocked ? '' : html`<div class="muted small">${icon('info')} Yazdırınca ya da Excel indirince bu liste kendiliğinden kilitlenir; sonradan ayar değişse de teslim listesi kaymaz.</div>`}
+    </div>`;
     mount(box, html`<div class="card-h"><h2>Teslim alanlar</h2><span class="sub">Her kombinasyonu kim aldı? Yazıp kaydedin — isim o satırdaki her siparişe işlenir. Aynı kombinasyonu birden fazla kişi aldıysa her kişi ayrı satırda görünür.</span><span class="spacer"></span>
         <span class="badge ${done === teslimRows.length ? 'ok' : ''}">${n(done)} / ${n(teslimRows.length)} satır</span></div>
+      ${lockBar}
       <datalist id="teslimNames">${knownNames().map((x) => html`<option value="${x}">`)}</datalist>
       <div class="tw"><table class="t"><thead><tr><th>Mağaza</th><th>Kombinasyon</th><th class="num">Sipariş</th><th>Teslim alan</th></tr></thead><tbody>
         ${teslimRows.map((r, i) => html`${multiUp && (i === 0 || teslimRows[i - 1].up !== r.up) ? html`<tr><td colspan="4" style="background:var(--surface-3)"><b>${upTitle(r)}</b></td></tr>` : ''}<tr${r.karma ? html` style="background:var(--surface-2)"` : ''}><td class="small nowrap">${r.store}</td><td class="small">${r.karma ? html`<b>${r.label}</b>` : r.label}</td><td class="num"><b>${n(r.orders)}</b></td>
@@ -257,6 +357,7 @@ export default async function combosPage(ctx) {
         <span class="muted small">Doldurulmuş teslim listesi Excel'iniz varsa içe aktarın: site her satırı o günün siparişleriyle eşleştirir; sipariş adedi tutmayan satıra isim yazmaz.</span>
         <span class="spacer"></span>
         <label class="btn">${icon('upload')}Teslim listesi Excel'ini içe aktar<input type="file" id="teslimImport" accept=".xlsx" multiple hidden></label>
+        <button class="btn" id="teslimLock" title="Ekrandaki teslim listesini şimdi kilitle">${icon('shield')}Listeyi kilitle</button>
         <button class="btn primary" id="teslimSave">${icon('check')}Teslim alanları kaydet</button>
       </div>`);
   }
@@ -374,6 +475,10 @@ export default async function combosPage(ctx) {
         if (!kind) return;
         busy(btn, true, 'Hazırlanıyor…');
         if (kind === 'print') await xlsPrintLike(); else if (kind === 'orders') await xlsOrders(); else await xlsLog();
+        // Çıktıdaki gibi = yazdırılan liste (güncel hesap) → kilit güncellenir; teslim listesi Excel'i ekrandaki
+        // (kilitliyse kilitli) listeyi verir → yalnızca kilidi olmayan yüklemeler kilitlenir
+        if (kind === 'print') await lockCurrent('Excel (çıktıdaki gibi)');
+        else if (kind === 'log') await lockCurrent('Excel (teslim listesi)', { onlyNew: true });
       }
     } catch (err) { toast(err.message, 'err'); }
     busy(btn, false);
@@ -833,6 +938,7 @@ export default async function combosPage(ctx) {
     // Çıktı sayfada kalmasın: sonra tarayıcıdan (Ctrl+P) basılırsa eski ayarlı liste çıkmasın
     window.addEventListener('afterprint', () => { box.innerHTML = ''; }, { once: true });
     window.print();
+    lockCurrent('yazdırıldı');
   }
   ctx.actions.querySelector('#cprint').addEventListener('click', async () => { if (!printPref().saved && !(await printSettings())) return; doPrint(); });
   ctx.actions.querySelector('#cprintSet').addEventListener('click', async () => { if (await printSettings()) doPrint(); });

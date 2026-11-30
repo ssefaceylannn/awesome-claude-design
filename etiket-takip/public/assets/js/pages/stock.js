@@ -27,6 +27,7 @@ export default async function stockPage(ctx) {
     <div class="callout info">${icon('info')}<div class="c"><b>Yalnızca bilgi amaçlıdır</b>Stoklar Google E-Tablolar'daki “KALAN” sayfasından <b>yalnızca okunur</b>. Tabloya hiçbir şey yazılmaz; ne tablodan ne siteden stok düşülür.</div></div>
     <div id="link"></div>
     <div id="runs"></div>
+    <div id="hist"></div>
     <div class="card"><div class="card-b row wrap" style="gap:12px">
       <div id="range"></div>
       <div id="fBatch" style="width:300px;max-width:100%"></div>
@@ -36,9 +37,9 @@ export default async function stockPage(ctx) {
   </div>`);
   const $ = (s) => ctx.el.querySelector(s);
 
-  rangePicker($('#range'), { onChange: (f, t) => { from = f; to = t; batchIds = []; loadOrders(); } });
+  rangePicker($('#range'), { onChange: (f, t) => { from = f; to = t; batchIds = []; loadHist(); loadOrders(); } });
   $('#rw').addEventListener('change', (e) => { includeRewards = e.target.checked; savePref({ rewards: includeRewards }); compute(); });
-  ctx.actions.querySelector('#reload').addEventListener('click', async (e) => { busy(e.currentTarget, true, 'Okunuyor…'); loadRuns(); await loadSheet(); busy(ctx.actions.querySelector('#reload'), false); compute(); });
+  ctx.actions.querySelector('#reload').addEventListener('click', async (e) => { busy(e.currentTarget, true, 'Okunuyor…'); loadRuns(); await loadSheet(); busy(ctx.actions.querySelector('#reload'), false); loadHist(); compute(); });
   ctx.actions.querySelector('#xls').addEventListener('click', exportXls);
 
   // ---------------------------------------------------------------- tablo bağlantısı
@@ -145,6 +146,70 @@ export default async function stockPage(ctx) {
     });
   }
 
+  // ---------------------------------------------------------------- stok geçmişi (ne zaman ne değişti)
+  let hist = null, histSel = null, asOf = null; // asOf: hesabın yapıldığı geçmiş sürüm (null = güncel tablo)
+  const activeItems = () => (asOf ? asOf.items : sheet ? sheet.items : []);
+  const verItems = (v) => Object.entries(v.q).map(([code, qty]) => ({ sku: code, name: (hist && hist.names[code]) || code, qty }));
+  const hm = (iso) => trDateTime(iso).slice(-5);
+  function verDiff(i) {
+    const v = hist.versions[i];
+    const p = i > 0 ? hist.versions[i - 1] : hist.before;
+    if (!p) return null;
+    const codes = new Set([...Object.keys(v.q), ...Object.keys(p.q)]);
+    const out = [];
+    for (const c of codes) {
+      const a = p.q[c], b = v.q[c];
+      if (a === b) continue;
+      out.push({ code: c, name: hist.names[c] || c, before: a, after: b, d: (b || 0) - (a || 0) });
+    }
+    return out.sort((x, y) => Math.abs(y.d) - Math.abs(x.d));
+  }
+  async function loadHist() {
+    if (!state.config.settings.stockSheet) { mount($('#hist'), ''); return; }
+    try { hist = await api.get('stock/history?date=' + to); }
+    catch (e) { mount($('#hist'), html`<div class="muted small">Stok geçmişi okunamadı: ${e.message}</div>`); return; }
+    if (histSel != null && !hist.versions[histSel]) histSel = null;
+    drawHist();
+  }
+  function drawHist() {
+    if (!hist) return;
+    const vs = hist.versions;
+    const sel = histSel;
+    const diff = sel != null ? verDiff(sel) : null;
+    mount($('#hist'), html`<div class="card"><div class="card-b stack" style="gap:10px">
+      <div class="row wrap" style="gap:8px"><b>Stok değişiklikleri · ${rangeLabel(to, to)}</b><span class="muted xs">Tablo her okunduğunda (sayfa açılınca ve otomatik kontrollerde) KALAN değerleri öncekinden farklıysa yeni kayıt düşülür. Bir saate tıklayın: ne değiştiğini görün, isterseniz hesabı o saatteki stokla yapın.</span></div>
+      ${asOf ? html`<div class="callout warn" style="margin:0">${icon('history')}<div class="c"><b>Hesap ${hm(asOf.at)} stoğuyla yapılıyor</b>Aşağıdaki sonuçlar güncel tablo değil, o saatteki KALAN değerleriyle. <a href="#" id="asOfOff">Güncel stoğa dön</a></div></div>` : ''}
+      <div class="row wrap" style="gap:8px">${vs.length ? vs.map((v, i) => {
+        const d = verDiff(i);
+        const lbl = i === 0 ? (d ? `${d.length} ürün (dünden)` : 'günün ilk okuması') : `${d.length} ürün değişti`;
+        return html`<button class="btn sm ${sel === i ? 'primary' : ''}" data-ver="${i}" title="${v.src}${v.by ? ' · ' + personName(v.by) : ''}">${icon(i === 0 ? 'sheet' : 'refresh')}${hm(v.at)} · ${lbl}${asOf && asOf.i === i ? ' · hesapta' : ''}</button>`;
+      }) : html`<span class="muted small">Bu gün için kayıt yok.</span>`}</div>
+      ${sel != null && vs[sel] ? html`<div class="stack" style="gap:8px">
+        <div class="row wrap" style="gap:8px"><span class="small">${trDateTime(vs[sel].at)} · ${vs[sel].src}${vs[sel].by ? ' · ' + personName(vs[sel].by) : ''} — ${sel ? 'önceki kayda göre' : 'önceki günün son kaydına göre'}</span><span class="spacer"></span>
+          <button class="btn sm" id="asOfOn">${icon('history')}Bu saatteki stokla hesapla</button></div>
+        <div class="tw"><table class="t"><thead><tr><th>Ürün</th><th class="hide-m">SKU</th><th class="num">Önce</th><th class="num">Sonra</th><th class="num">Fark</th></tr></thead><tbody>
+          ${diff && diff.length ? diff.map((x) => html`<tr><td><b>${x.name}</b></td><td class="hide-m muted small">${x.code !== x.name ? x.code : ''}</td><td class="num">${x.before == null ? '—' : n(x.before)}</td><td class="num">${x.after == null ? '—' : n(x.after)}</td>
+            <td class="num"><b style="color:${x.d < 0 ? 'var(--danger)' : 'var(--ok)'}">${x.d > 0 ? '+' : ''}${n(x.d)}</b></td></tr>`)
+          : html`<tr><td colspan="5" class="muted">${diff ? 'Değişiklik yok' : 'Karşılaştırılacak önceki kayıt yok'}</td></tr>`}
+        </tbody></table></div></div>` : ''}
+    </div></div>`);
+  }
+  $('#hist').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ver]');
+    if (b) { const i = +b.dataset.ver; histSel = histSel === i ? null : i; return drawHist(); }
+    if (e.target.closest('#asOfOn')) {
+      const v = hist.versions[histSel];
+      asOf = { i: histSel, at: v.at, items: verItems(v) };
+      stock = matchStock(state.config.products, activeItems());
+      drawHist(); return compute();
+    }
+    if (e.target.closest('#asOfOff')) {
+      e.preventDefault(); asOf = null;
+      stock = sheet ? matchStock(state.config.products, activeItems()) : null;
+      drawHist(); return compute();
+    }
+  });
+
   // ---------------------------------------------------------------- veri
   async function loadSheet() {
     sheet = null; stock = null;
@@ -153,7 +218,7 @@ export default async function stockPage(ctx) {
       if (r.configured) {
         const items = parseStockRows(parseCsv(r.csv));
         sheet = { items, fetchedAt: r.fetchedAt, tab: r.tab };
-        stock = matchStock(state.config.products, items);
+        stock = matchStock(state.config.products, activeItems());
       }
       drawLink();
     } catch (e) {
@@ -220,7 +285,7 @@ export default async function stockPage(ctx) {
     const shortRows = R.rows.filter((r) => r.short > 0);
     const rows = view === 'short' ? shortRows : R.rows;
     const notIn = [...R.notInSheet].map(([id, u]) => ({ id, u })).sort((a, b) => b.u - a.u);
-    const full = fullStockList(state.ctx.products, stock, sheet.items, R.rows, R.notInSheet);
+    const full = fullStockList(state.ctx.products, stock, activeItems(), R.rows, R.notInSheet);
     const fq = stockQ.toLocaleLowerCase('tr-TR');
     const fullView = full.filter((r) => (!fq || (r.name + ' ' + r.sku).toLocaleLowerCase('tr-TR').includes(fq)) && (stockFilter === 'all' || (stockFilter === 'ordered' ? r.need > 0 : stockFilter === 'zero' ? r.inSheet && r.stock <= 0 : stockFilter === 'missing' ? !r.inSheet || r.notInCatalog : true)));
     const tabs = [['short', `Yetmeyen ürünler (${shortRows.length})`], ['stock', `Tüm stok (${full.length})`], ['all', `Siparişteki ürünler (${R.rows.length})`], ['blocked', `Çıkmayacak siparişler (${n(R.blocked.length)})`], ['missing', `Tabloda bulunamayan (${notIn.length})`]];
@@ -285,7 +350,7 @@ export default async function stockPage(ctx) {
     try {
       await exportSheets(`stok-kontrol-${from}${to !== from ? '_' + to : ''}.xlsx`, [
         { title: 'Tüm stok', columns: [{ label: '#', num: true, width: 6 }, { label: 'Ürün', width: 46 }, { label: 'SKU', width: 18 }, { label: 'Stok (KALAN)', num: true, width: 13 }, { label: 'Gereken', num: true, width: 11 }, { label: 'Sipariş sonrası', num: true, width: 14 }, { label: 'Durum', width: 16 }],
-          rows: fullStockList(state.ctx.products, stock, sheet.items, R.rows, R.notInSheet).map((r) => [r.pos || '', r.name, r.sku, r.inSheet ? r.stock : '', r.need, r.after == null ? '' : r.after, r.notInCatalog ? 'Sitede yok' : !r.inSheet ? 'Tabloda yok' : r.short ? `${r.short} eksik` : r.stock <= 0 ? 'Stok yok' : r.need ? 'Yeterli' : '']) },
+          rows: fullStockList(state.ctx.products, stock, activeItems(), R.rows, R.notInSheet).map((r) => [r.pos || '', r.name, r.sku, r.inSheet ? r.stock : '', r.need, r.after == null ? '' : r.after, r.notInCatalog ? 'Sitede yok' : !r.inSheet ? 'Tabloda yok' : r.short ? `${r.short} eksik` : r.stock <= 0 ? 'Stok yok' : r.need ? 'Yeterli' : '']) },
         { title: 'Ürünler', columns: [{ label: 'Ürün', width: 46 }, { label: 'SKU', width: 18 }, { label: 'Gereken', num: true, width: 11 }, { label: 'Stok (KALAN)', num: true, width: 13 }, { label: 'Sipariş sonrası', num: true, width: 14 }, { label: 'Eksik', num: true, width: 10 }, { label: 'Sipariş', num: true, width: 10 }],
           rows: R.rows.map((r) => [pname(r.productId), r.sku, r.need, r.stock, r.after, r.short, r.orders]) },
         { title: 'Çıkmayacak siparişler', columns: [{ label: 'Yükleme', width: 17 }, { label: 'Mağaza', width: 22 }, { label: 'Sipariş no', width: 20 }, { label: 'İçerik', width: 60 }, { label: 'Yetmeyen', width: 60 }],
@@ -301,5 +366,6 @@ export default async function stockPage(ctx) {
   drawLink();
   loadRuns();
   await loadSheet();
+  loadHist();
   loadOrders();
 }
