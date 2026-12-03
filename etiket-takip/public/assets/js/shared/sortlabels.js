@@ -1,5 +1,6 @@
 // Karışık etiket PDF'ini içeriğe göre sıralama (sayfaların içeriği değişmez, yalnızca yerleri değişir).
-// Önce tek kalan (eşsiz) siparişler, ardından aynı içerikteki siparişler yan yana; gruplar en kalabalıktan en aza.
+// Önce tek kalan (eşsiz) siparişler, ardından aynı içerikteki siparişler yan yana; gruplar en azdan en kalabalığa
+// (en kalabalık grup PDF'in en sonunda).
 // Devam etiketleri ASLA ana etiketinden ayrılmaz: sıralama sayfa değil "blok" taşır — blok, yeni bir etiketle
 // başlayan sayfa ve ardından gelen bütün devam sayfalarıdır (okuyucu siparişe bağlayamasa bile).
 import { fold } from './text.js';
@@ -42,7 +43,7 @@ export function sortByContent(pageList, orders) {
     byKey.get(k).blocks.push(b);
   }
   const all = [...byKey.values()];
-  const groups = all.filter((g) => g.blocks.length > 1).sort((a, b) => b.blocks.length - a.blocks.length); // eşitte ilk görülen önce (kararlı)
+  const groups = all.filter((g) => g.blocks.length > 1).sort((a, b) => a.blocks.length - b.blocks.length); // azdan kalabalığa; eşitte ilk görülen önce (kararlı)
   const unique = all.filter((g) => g.blocks.length === 1);
   const seq = [...orphan, ...unique.flatMap((g) => g.blocks), ...groups.flatMap((g) => g.blocks), ...loose];
   const order = seq.flatMap((b) => b.pages);

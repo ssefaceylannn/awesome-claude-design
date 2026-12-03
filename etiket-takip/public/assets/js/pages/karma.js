@@ -46,7 +46,7 @@ export default async function karmaPage(ctx) {
   ctx.setSub('Etiketleri ürüne ya da şehre göre ayrı PDF\'lere ayırır — sayfalar ve barkodlar değişmez');
   mount(ctx.el, html`<div class="stack">
     <div class="tabs card" style="padding:0 8px"><button data-mode="product">${icon('box')} Ürüne göre (karma)</button><button data-mode="city">${icon('store')} Şehre göre</button><button data-mode="sort">${icon('copy')} Aynı içeriğe göre sırala</button></div>
-    <div class="card hidden" id="sortInfo"><div class="card-b small">${icon('info')} Karışık etiket PDF'ini atın: <b>aynı içerikteki siparişler yan yana</b> dizilir, gruplar <b>en kalabalıktan en aza</b>; aynısı olmayan (eşsiz) siparişler <b>en başta</b>, gruplar onların arkasında. Tek PDF çıkar; sayfalar ve barkodlar değişmez, yalnızca yerleri değişir. <b>Devam etiketleri ana etiketinden hiç ayrılmaz</b> ve indirmeden önce bu kontrol edilir.</div></div>
+    <div class="card hidden" id="sortInfo"><div class="card-b small">${icon('info')} Karışık etiket PDF'ini atın: <b>aynı içerikteki siparişler yan yana</b> dizilir: aynısı olmayan (eşsiz) siparişler <b>en başta</b>, ardından gruplar <b>en azdan en kalabalığa</b> (en kalabalık grup en sonda). Tek PDF çıkar; sayfalar ve barkodlar değişmez, yalnızca yerleri değişir. <b>Devam etiketleri ana etiketinden hiç ayrılmaz</b> ve indirmeden önce bu kontrol edilir.</div></div>
     <div class="card" id="ruleCard"><div class="card-h"><h2>Ayıklama kuralı</h2><span class="sub" id="ruleSub"></span></div>
       <div class="card-b stack" style="gap:14px">
         <div class="stack" id="ruleProd" style="gap:14px">
@@ -219,7 +219,7 @@ export default async function karmaPage(ctx) {
     mount($('#out'), html`<div class="stack">
       <div class="kpis">
         <div class="kpi"><div class="l">${icon('file')}Okunan</div><div class="v">${n(read.orders.filter((o) => !o.orphan).length)}</div><div class="s">sipariş · ${n(read.pageList.length)} sayfa · ${n(read.fileList.length)} dosya</div></div>
-        <div class="kpi hl"><div class="l">${icon('copy')}Aynı içerikli</div><div class="v">${n(inGroups)}</div><div class="s">${n(S.groups.length)} grup · en kalabalık ${S.groups[0] ? n(S.groups[0].blocks.length) : 0} sipariş</div>
+        <div class="kpi hl"><div class="l">${icon('copy')}Aynı içerikli</div><div class="v">${n(inGroups)}</div><div class="s">${n(S.groups.length)} grup · en kalabalık ${S.groups.length ? n(S.groups[S.groups.length - 1].blocks.length) : 0} sipariş (en sonda)</div>
           <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm primary" id="sortDl">${icon('download')}Sıralı PDF indir</button><button class="btn sm" id="sortPr" title="Doğrudan yazdır (aynı zamanda PDF olarak indirilir)">${icon('printer')}Yazdır</button></div></div>
         <div class="kpi"><div class="l">${icon('box')}Eşsiz</div><div class="v">${n(S.unique.length)}</div><div class="s">aynısı olmayan · en başta${uniqueRange ? ` (sayfa ${uniqueRange})` : ''}</div></div>
       </div>
@@ -269,7 +269,7 @@ export default async function karmaPage(ctx) {
           <button class="btn sm" id="toSite" style="margin-top:8px" title="Dosyaları Etiket Yükle sayfasına aktarır; daha önce kaydedilmiş siparişler orada mükerrer olarak gösterilir">${icon('upload')}Siteye kaydet</button></div>
         ${G.map((g, gi) => html`<div class="kpi ${gi === 0 ? 'hl' : ''}"><div class="l">${icon(KPI_ICON[g])}${gname(g)}</div><div class="v">${n(cnt(g))}</div><div class="s">${n(pages(g))} sayfa · ${sub[g]}</div>
           <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm ${gi === 0 ? 'primary' : ''}" data-dl="${g}" ${pages(g) ? '' : 'disabled'}>${icon('download')}PDF indir</button><button class="btn sm" data-pr="${g}" ${pages(g) ? '' : 'disabled'} title="Doğrudan yazdır (aynı zamanda PDF olarak indirilir)">${icon('printer')}Yazdır</button></div>
-          <div class="row" style="gap:6px;margin-top:6px" title="Aynı içerikteki siparişler yan yana, eşsizler başta, ardından aynı içerikliler kalabalıktan aza. Devam etiketleri ana etiketinden ayrılmaz."><button class="btn sm" data-dl="${g}" data-sorted="1" ${pages(g) ? '' : 'disabled'}>${icon('copy')}Sıralı indir</button><button class="btn sm" data-pr="${g}" data-sorted="1" ${pages(g) ? '' : 'disabled'}>${icon('printer')}Sıralı yazdır</button></div></div>`)}
+          <div class="row" style="gap:6px;margin-top:6px" title="Aynı içerikteki siparişler yan yana, eşsizler başta, ardından aynı içerikliler azdan kalabalığa (en kalabalık en sonda). Devam etiketleri ana etiketinden ayrılmaz."><button class="btn sm" data-dl="${g}" data-sorted="1" ${pages(g) ? '' : 'disabled'}>${icon('copy')}Sıralı indir</button><button class="btn sm" data-pr="${g}" data-sorted="1" ${pages(g) ? '' : 'disabled'}>${icon('printer')}Sıralı yazdır</button></div></div>`)}
       </div>
       ${empty ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>${mode === 'city' ? 'İl seçilmedi' : 'Kategori ya da ürün seçilmedi'}</b>Yukarıdan seçim yapın; seçilmezse hiçbir sipariş ayrılmaz.</div></div>` : ''}
       <div class="callout info">${icon('info')}<div class="c"><b>${gname(rest)} grubunda neler var</b>${Object.entries(kinds).map(([k, v]) => `${kindLabel(k)}: ${n(v)}`).join(' · ') || '—'}${loose ? ` · sipariş dışı sayfa (mükerrer/okunamayan): ${n(loose)}` : ''}. Her sayfa dosyalardan yalnızca birinde, PDF'teki sırasıyla yer alır; toplam ${G.map((g) => n(pages(g))).join(' + ')} = ${n(read.pageList.length)} sayfa.</div></div>
@@ -330,7 +330,7 @@ export default async function karmaPage(ctx) {
   });
 
   /**
-   * Grubun sayfaları içeriğe göre sıralı: eşsizler başta, ardından aynı içerikli siparişler yan yana (kalabalıktan aza).
+   * Grubun sayfaları içeriğe göre sıralı: eşsizler başta, ardından aynı içerikli siparişler yan yana (azdan kalabalığa).
    * Devam sayfaları ana etiketiyle aynı blokta taşınır; sıra kontrol edilmeden PDF verilmez.
    */
   function sortedRefs(grp) {
