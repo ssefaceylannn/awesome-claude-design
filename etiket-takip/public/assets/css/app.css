@@ -560,6 +560,8 @@ h2 { font-weight: 650; letter-spacing: -.01em; }
 .kpi.hl .l, .kpi.hl .s { color: var(--hl-muted); }
 .kpi.hl .s { border-top-color: color-mix(in srgb, var(--hl-muted) 30%, transparent); }
 .kpi.hl .l svg.kb { background: rgba(255, 255, 255, .16); color: #fff; }
+.kpi.hl .btn.primary { background: #fff; border-color: #fff; color: var(--brand); }
+.kpi.hl .btn.primary:hover { background: var(--brand-50); }
 
 /* ---------------------------------------------------------------- düğmeler & form */
 .btn { border-radius: var(--radius-sm); border-color: var(--border-strong); background: var(--surface); box-shadow: var(--shadow-sm); transition: background .15s, border-color .15s, box-shadow .15s, transform .1s; }

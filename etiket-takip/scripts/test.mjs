@@ -619,4 +619,24 @@ await test('Stok kontrol: KALAN sayfası okunur, ilk yüklenen önce pay alır, 
   assert.deepEqual(all.map((r) => [r.name, r.stock, r.need, r.inSheet, !!r.notInCatalog]), [['Ürün C', null, 4, false, false], ['ürün b', 1234, 0, true, false], ['Ürün A', 5, 8, true, false], ['Ürün Z', 7, 0, true, true]]);
 });
 
+await test('Aynı içeriğe göre sırala: kalabalık grup önce, eşsiz sonda, devam sayfası ana etiketinden ayrılmaz', async () => {
+  const { sortByContent, verifyOrder } = await import('../public/assets/js/shared/sortlabels.js');
+  // 1:A(+2 devam) 3:B 4:A 5:C(+6 devam) 7:B 8:A 9:mükerrer(+10 devam)
+  const st = [1, 0, 1, 1, 1, 0, 1, 1, 1, 0].map((x) => ({ start: !!x }));
+  const it = (...n) => n.map((name) => ({ name, qty: 1 }));
+  const orders = [
+    { orderNo: 'a1', pageNos: [1, 2], items: it('Lavanta', 'Okyanus') }, { orderNo: 'b1', pageNos: [3], items: it('Pudra') },
+    { orderNo: 'a2', pageNos: [4], items: it('okyanus', 'Lavanta') }, { orderNo: 'c1', pageNos: [5, 6], items: it('Vanilya') },
+    { orderNo: 'b2', pageNos: [7], items: it('Pudra') }, { orderNo: 'a3', pageNos: [8], items: it('Lavanta', 'Okyanus') },
+  ];
+  const S = sortByContent(st, orders);
+  assert.deepEqual(S.order, [1, 2, 4, 8, 3, 7, 5, 6, 9, 10]); // A×3, B×2, eşsiz C (devamıyla), mükerrer en sonda (devamıyla)
+  assert.equal(S.groups.length, 2); assert.equal(S.unique.length, 1); assert.equal(S.loose.length, 1);
+  assert.throws(() => verifyOrder(st, [2, 1, 4, 8, 3, 7, 5, 6, 9, 10]), /Devam sayfası/);
+  assert.throws(() => verifyOrder(st, [1, 2, 4, 8, 3, 7, 5, 6, 9, 9]), /eksik ya da iki kez/);
+  // Okuyucu devam sayfasını siparişe bağlayamasa bile (start:false) önceki sayfasıyla birlikte taşınır
+  const S2 = sortByContent([{ start: true }, { start: true }, { start: false }, { start: true }], [{ pageNos: [1], items: it('X') }, { pageNos: [2], items: it('Y') }, { pageNos: [4], items: it('X') }]);
+  assert.deepEqual(S2.order, [1, 4, 2, 3]);
+});
+
 console.log(`\n${passed} test geçti`);

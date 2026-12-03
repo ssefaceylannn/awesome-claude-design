@@ -263,6 +263,8 @@ export function parsePage(pdfItems, pageHeight) {
 export function combinePages(pages) {
   const orders = [];
   const log = [];
+  // starts[i]: sayfa yeni bir etiketle mi başlıyor (false = önceki sayfanın devamı; sıralarken ondan ayrılmaz)
+  const starts = [];
   let prev = null;
   pages.forEach((p, i) => {
     const pageNo = i + 1;
@@ -274,6 +276,7 @@ export function combinePages(pages) {
         (!p.orderNo && p.items.length > 0) ||
         (prev._continuesNext && (!p.orderNo || p.orderNo === prev.orderNo)));
     const where = p.file ? `${p.file} / sayfa ${p.filePage}` : `Sayfa ${pageNo}`;
+    starts[i] = !mergeIntoPrev;
 
     if (mergeIntoPrev && prev.dupSink) {
       prev._continuesNext = p.continuesNext;
@@ -333,7 +336,7 @@ export function combinePages(pages) {
     for (const it of o.items) m.set(it.name, (m.get(it.name) || 0) + it.qty);
     o.items = [...m].map(([name, qty]) => ({ name, qty }));
   }
-  return { orders, log };
+  return { orders, log, starts };
 }
 
 /** Dosya adından tarih çıkar: "..._23.09.2026_1351.pdf" → "2026-09-23" */

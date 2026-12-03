@@ -17,6 +17,7 @@ import { PROVINCES } from '../shared/cities.js';
 import { karmaPref, saveKarma } from '../core/karmapref.js';
 import { handOff } from '../core/handoff.js';
 import { fold } from '../shared/text.js';
+import { sortByContent } from '../shared/sortlabels.js';
 
 const MODE_KEY = 'et-split-mode';
 // Son okunan PDF (sayfadan çıkıp dönünce sonuç kaybolmasın) ve ölçüte göre elle yapılan grup değişiklikleri
@@ -27,7 +28,7 @@ export default async function karmaPage(ctx) {
   let saved = karmaPref();
   let rule = structuredClone(saved); // ekrandaki (henüz kaydedilmemiş olabilir) kural
   let mode = 'product';
-  try { if (localStorage.getItem(MODE_KEY) === 'city') mode = 'city'; } catch { /* yok */ }
+  try { const m = localStorage.getItem(MODE_KEY); if (m === 'city' || m === 'sort') mode = m; } catch { /* yok */ }
   let read = last ? last.read : null;
   let rows = []; // { o, c, kind, auto, group, manual, province }
   const active = state.config.products.filter((p) => p.active !== false);
@@ -44,8 +45,9 @@ export default async function karmaPage(ctx) {
 
   ctx.setSub('Etiketleri ürüne ya da şehre göre ayrı PDF\'lere ayırır — sayfalar ve barkodlar değişmez');
   mount(ctx.el, html`<div class="stack">
-    <div class="tabs card" style="padding:0 8px"><button data-mode="product">${icon('box')} Ürüne göre (karma)</button><button data-mode="city">${icon('store')} Şehre göre</button></div>
-    <div class="card"><div class="card-h"><h2>Ayıklama kuralı</h2><span class="sub" id="ruleSub"></span></div>
+    <div class="tabs card" style="padding:0 8px"><button data-mode="product">${icon('box')} Ürüne göre (karma)</button><button data-mode="city">${icon('store')} Şehre göre</button><button data-mode="sort">${icon('copy')} Aynı içeriğe göre sırala</button></div>
+    <div class="card hidden" id="sortInfo"><div class="card-b small">${icon('info')} Karışık etiket PDF'ini atın: <b>aynı içerikteki siparişler yan yana</b> dizilir, gruplar <b>en kalabalıktan en aza</b>; aynısı olmayan (eşsiz) siparişler en sona. Tek PDF çıkar; sayfalar ve barkodlar değişmez, yalnızca yerleri değişir. <b>Devam etiketleri ana etiketinden hiç ayrılmaz</b> ve indirmeden önce bu kontrol edilir.</div></div>
+    <div class="card" id="ruleCard"><div class="card-h"><h2>Ayıklama kuralı</h2><span class="sub" id="ruleSub"></span></div>
       <div class="card-b stack" style="gap:14px">
         <div class="stack" id="ruleProd" style="gap:14px">
           <div class="f">Kategoriler<div class="row wrap" id="cats" style="gap:8px 16px;margin-top:6px">
@@ -85,6 +87,8 @@ export default async function karmaPage(ctx) {
   function showMode() {
     ctx.el.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
     $('#ruleProd').classList.toggle('hidden', mode !== 'product');
+    $('#ruleCard').classList.toggle('hidden', mode === 'sort');
+    $('#sortInfo').classList.toggle('hidden', mode !== 'sort');
     $('#ruleCity').classList.toggle('hidden', mode !== 'city');
     $('#ruleSub').textContent = mode === 'city' ? 'Alıcısı seçilen ilde olan siparişler ayrı PDF\'e ayrılır' : rule.mixed ? 'Seçilen kategori ya da üründen en az biri olan siparişler 1. gruba ayrılır' : 'Seçilen kategori ve ürünlerden başka ürün içermeyen siparişler 1. gruba ayrılır';
     $('#h1').textContent = rule.mixed ? 'seçileni içerenler' : 'yalnızca seçilenler';
@@ -170,6 +174,7 @@ export default async function karmaPage(ctx) {
 
   function classify() {
     if (!read) return;
+    if (mode === 'sort') return render();
     const valid = groups();
     const manual = last.manual[mode];
     rows.forEach((r, i) => {
@@ -196,8 +201,54 @@ export default async function karmaPage(ctx) {
   }
 
   const KPI_ICON = { only: 'box', rest: 'copy', none: 'gift', in: 'store', out: 'copy' };
+  // ------------------------------------------------------------- aynı içeriğe göre sırala
+  let sorted = null;
+  function renderSort() {
+    try { sorted = sortByContent(read.pageList, read.orders); }
+    catch (e) { sorted = null; return mount($('#out'), html`<div class="callout err">${icon('alert')}<div class="c"><b>Sıralama yapılmadı</b>${e.message}. PDF olduğu gibi bırakıldı.</div></div>`); }
+    const S = sorted;
+    const contPages = read.pageList.filter((p) => p.start === false).length;
+    const inGroups = S.groups.reduce((a, g) => a + g.blocks.length, 0);
+    let at = S.orphan.reduce((a, b) => a + b.pages.length, 0) + 1;
+    const range = (blocks) => { const n0 = at; at += blocks.reduce((a, b) => a + b.pages.length, 0); return n0 === at - 1 ? `${n0}` : `${n0}–${at - 1}`; };
+    const rowsG = S.groups.map((g) => ({ g, r: range(g.blocks) }));
+    const uniqueRange = S.unique.length ? range(S.unique.flatMap((g) => g.blocks)) : '';
+    const looseRange = S.loose.length ? range(S.loose) : '';
+    // Devam etiketindeki numaranın ana etiketten farklı yazılması (Trendyol'da olağan) burada gösterilmez; yerleşim yukarıda doğrulandı
+    const warns = read.log.filter((l) => l.type === 'error' || l.type === 'dup');
+    mount($('#out'), html`<div class="stack">
+      <div class="kpis">
+        <div class="kpi"><div class="l">${icon('file')}Okunan</div><div class="v">${n(read.orders.filter((o) => !o.orphan).length)}</div><div class="s">sipariş · ${n(read.pageList.length)} sayfa · ${n(read.fileList.length)} dosya</div></div>
+        <div class="kpi hl"><div class="l">${icon('copy')}Aynı içerikli</div><div class="v">${n(inGroups)}</div><div class="s">${n(S.groups.length)} grup · en kalabalık ${S.groups[0] ? n(S.groups[0].blocks.length) : 0} sipariş</div>
+          <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm primary" id="sortDl">${icon('download')}Sıralı PDF indir</button><button class="btn sm" id="sortPr" title="Doğrudan yazdır (aynı zamanda PDF olarak indirilir)">${icon('printer')}Yazdır</button></div></div>
+        <div class="kpi"><div class="l">${icon('box')}Eşsiz</div><div class="v">${n(S.unique.length)}</div><div class="s">aynısı olmayan · en sonda${uniqueRange ? ` (sayfa ${uniqueRange})` : ''}</div></div>
+      </div>
+      <div class="callout ok">${icon('check')}<div class="c"><b>Kontrol tamam: ${n(read.pageList.length)} sayfanın hepsi bir kez var; ${n(contPages)} devam sayfasının her biri ana etiketinin hemen arkasında.</b>İndirilen PDF ayrıca kaynakla sayfa sayfa karşılaştırılır (içerik ve boyut aynı olmalı).</div></div>
+      ${S.orphan.length ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>PDF bir devam sayfasıyla başlıyor</b>Ana etiketi bu dosyada yok; yerinden oynatılmadı (en başta).</div></div>` : ''}
+      ${S.loose.length ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>${n(S.loose.length)} etiket mükerrer ya da okunamadı</b>Devamlarıyla birlikte en sona kondu (sayfa ${looseRange}).</div></div>` : ''}
+      ${warns.length ? html`<details class="card" style="padding:12px 16px"><summary class="small" style="cursor:pointer">Okuma notları (${warns.length})</summary><div class="small" style="margin-top:8px">${warns.map((l) => html`<div>${l.msg}</div>`)}</div></details>` : ''}
+      <div class="card"><div class="card-h"><h2>Sıralama</h2><span class="sub">Yeni PDF'teki sırayla</span></div>
+        <div class="tw"><table class="t"><thead><tr><th class="num">#</th><th>İçerik</th><th class="num">Sipariş</th><th class="num">Sayfa</th></tr></thead><tbody>
+          ${rowsG.map(({ g, r }, i) => html`<tr><td class="num muted">${i + 1}</td><td>${g.label}</td><td class="num"><b>${n(g.blocks.length)}</b></td><td class="num small">${r}</td></tr>`)}
+          ${S.unique.length ? html`<tr><td class="num muted">${rowsG.length + 1}</td><td><b>Eşsiz siparişler</b> <span class="muted small">(her biri tek)</span></td><td class="num"><b>${n(S.unique.length)}</b></td><td class="num small">${uniqueRange}</td></tr>` : ''}
+          ${S.loose.length ? html`<tr><td class="num muted"></td><td><span class="badge warn">Mükerrer / okunamayan</span></td><td class="num">${n(S.loose.length)}</td><td class="num small">${looseRange}</td></tr>` : ''}
+        </tbody></table></div></div>
+    </div>`);
+  }
+  async function saveSorted() {
+    const refs = sorted.order.map((p) => read.pageList[p - 1]);
+    const bytes = await buildPdf(read.fileList, refs);
+    const base = read.fileList.length === 1 ? read.fileList[0].name.replace(/\.pdf$/i, '') : 'Etiketler';
+    const tr = { ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U' };
+    const name = `${base} - Sirali.pdf`.replace(/[çÇğĞıİöÖşŞüÜ]/g, (c) => tr[c]).normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/[\\/:*?"<>|]+/g, '-');
+    download(name, new Blob([bytes], { type: 'application/pdf' }));
+    toast(`${name} indirildi (${refs.length} sayfa, kaynakla birebir aynı, yalnızca sıra değişti)`, 'ok');
+    return bytes;
+  }
+
   function render() {
     if (!read) return mount($('#out'), '');
+    if (mode === 'sort') return renderSort();
     const pg = pageGroups();
     const cnt = (grp) => rows.filter((r) => r.group === grp).length;
     const pages = (grp) => pg.filter((x) => x === grp).length;
@@ -217,7 +268,8 @@ export default async function karmaPage(ctx) {
         <div class="kpi"><div class="l">${icon('file')}Okunan</div><div class="v">${n(rows.length)}</div><div class="s">sipariş · ${n(read.pageList.length)} sayfa · ${n(read.fileList.length)} dosya</div>
           <button class="btn sm" id="toSite" style="margin-top:8px" title="Dosyaları Etiket Yükle sayfasına aktarır; daha önce kaydedilmiş siparişler orada mükerrer olarak gösterilir">${icon('upload')}Siteye kaydet</button></div>
         ${G.map((g, gi) => html`<div class="kpi ${gi === 0 ? 'hl' : ''}"><div class="l">${icon(KPI_ICON[g])}${gname(g)}</div><div class="v">${n(cnt(g))}</div><div class="s">${n(pages(g))} sayfa · ${sub[g]}</div>
-          <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm ${gi === 0 ? 'primary' : ''}" data-dl="${g}" ${pages(g) ? '' : 'disabled'}>${icon('download')}PDF indir</button><button class="btn sm" data-pr="${g}" ${pages(g) ? '' : 'disabled'} title="Doğrudan yazdır (aynı zamanda PDF olarak indirilir)">${icon('printer')}Yazdır</button></div></div>`)}
+          <div class="row" style="gap:6px;margin-top:8px"><button class="btn sm ${gi === 0 ? 'primary' : ''}" data-dl="${g}" ${pages(g) ? '' : 'disabled'}>${icon('download')}PDF indir</button><button class="btn sm" data-pr="${g}" ${pages(g) ? '' : 'disabled'} title="Doğrudan yazdır (aynı zamanda PDF olarak indirilir)">${icon('printer')}Yazdır</button></div>
+          <div class="row" style="gap:6px;margin-top:6px" title="Aynı içerikteki siparişler yan yana, kalabalıktan aza; eşsizler sonda. Devam etiketleri ana etiketinden ayrılmaz."><button class="btn sm" data-dl="${g}" data-sorted="1" ${pages(g) ? '' : 'disabled'}>${icon('copy')}Sıralı indir</button><button class="btn sm" data-pr="${g}" data-sorted="1" ${pages(g) ? '' : 'disabled'}>${icon('printer')}Sıralı yazdır</button></div></div>`)}
       </div>
       ${empty ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>${mode === 'city' ? 'İl seçilmedi' : 'Kategori ya da ürün seçilmedi'}</b>Yukarıdan seçim yapın; seçilmezse hiçbir sipariş ayrılmaz.</div></div>` : ''}
       <div class="callout info">${icon('info')}<div class="c"><b>${gname(rest)} grubunda neler var</b>${Object.entries(kinds).map(([k, v]) => `${kindLabel(k)}: ${n(v)}`).join(' · ') || '—'}${loose ? ` · sipariş dışı sayfa (mükerrer/okunamayan): ${n(loose)}` : ''}. Her sayfa dosyalardan yalnızca birinde, PDF'teki sırasıyla yer alır; toplam ${G.map((g) => n(pages(g))).join(' + ')} = ${n(read.pageList.length)} sayfa.</div></div>
@@ -238,6 +290,13 @@ export default async function karmaPage(ctx) {
   }
 
   $('#out').addEventListener('click', async (e) => {
+    const sd = e.target.closest('#sortDl, #sortPr');
+    if (sd) {
+      busy(sd, true, 'Hazırlanıyor…');
+      try { const bytes = await saveSorted(); if (sd.id === 'sortPr') await printPdf(bytes); } catch (err) { console.error(err); toast('PDF oluşturulamadı: ' + (err.message || err), 'err'); }
+      busy(sd, false);
+      return;
+    }
     const flip = e.target.closest('[data-flip]');
     if (flip) {
       const i = +flip.dataset.flip;
@@ -258,27 +317,45 @@ export default async function karmaPage(ctx) {
     if (pr) {
       busy(pr, true, '');
       // Yazdırırken aynı zamanda indirilir
-      try { const bytes = await save(pr.dataset.pr); await printPdf(bytes); } catch (err) { toast(err.message, 'err'); }
+      try { const bytes = await save(pr.dataset.pr, !!pr.dataset.sorted); await printPdf(bytes); } catch (err) { toast(err.message, 'err'); }
       busy(pr, false);
       return;
     }
     const dl = e.target.closest('[data-dl]');
     if (dl) {
       busy(dl, true, 'Hazırlanıyor…');
-      try { await save(dl.dataset.dl); } catch (err) { console.error(err); toast('PDF oluşturulamadı: ' + (err.message || err), 'err'); }
+      try { await save(dl.dataset.dl, !!dl.dataset.sorted); } catch (err) { console.error(err); toast('PDF oluşturulamadı: ' + (err.message || err), 'err'); }
       busy(dl, false);
     }
   });
 
-  /** Seçilen gruptaki sayfalar kaynak PDF'ten aynen kopyalanır (içerik değişmez; indirmeden önce doğrulanır). */
-  async function save(grp) {
+  /**
+   * Grubun sayfaları içeriğe göre sıralı: aynı içerikli siparişler yan yana (kalabalıktan aza), eşsizler sonda.
+   * Devam sayfaları ana etiketiyle aynı blokta taşınır; sıra kontrol edilmeden PDF verilmez.
+   */
+  function sortedRefs(grp) {
     const pg = pageGroups();
-    const refs = read.pageList.filter((_, i) => pg[i] === grp);
+    const idx = [];
+    read.pageList.forEach((_, i) => { if (pg[i] === grp) idx.push(i); });
+    for (const i of idx) {
+      if (read.pageList[i].start === false && pg[i - 1] !== grp) throw new Error(`Sayfa ${i + 1} (devam etiketi) ana etiketinden farklı grupta; sıralı PDF verilmedi`);
+    }
+    const subOf = new Map(idx.map((i, j) => [i + 1, j + 1]));
+    const subList = idx.map((i) => read.pageList[i]);
+    const subOrders = rows.filter((r) => r.group === grp && r.o.pageNos.every((p) => subOf.has(p))).map((r) => ({ ...r.o, pageNos: r.o.pageNos.map((p) => subOf.get(p)) }));
+    const S = sortByContent(subList, subOrders);
+    return S.order.map((j) => subList[j - 1]);
+  }
+
+  /** Seçilen gruptaki sayfalar kaynak PDF'ten aynen kopyalanır (içerik değişmez; indirmeden önce doğrulanır). */
+  async function save(grp, sortedOut = false) {
+    const pg = pageGroups();
+    const refs = sortedOut ? sortedRefs(grp) : read.pageList.filter((_, i) => pg[i] === grp);
     const bytes = await buildPdf(read.fileList, refs);
     const base = read.fileList.length === 1 ? read.fileList[0].name.replace(/\.pdf$/i, '') : 'Etiketler';
     // Dosya adında Türkçe harf kullanılmaz: bazı tarayıcılar/işletim sistemleri adı bozabiliyor
     const tr = { ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U' };
-    const name = `${base} - ${gname(grp)}.pdf`.replace(/[çÇğĞıİöÖşŞüÜ]/g, (c) => tr[c])
+    const name = `${base} - ${gname(grp)}${sortedOut ? ' - Sirali' : ''}.pdf`.replace(/[çÇğĞıİöÖşŞüÜ]/g, (c) => tr[c])
       .normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/[\\/:*?"<>|]+/g, '-');
     download(name, new Blob([bytes], { type: 'application/pdf' }));
     toast(`${name} indirildi (${refs.length} sayfa, kaynakla birebir aynı)`, 'ok');

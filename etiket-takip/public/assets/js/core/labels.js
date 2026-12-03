@@ -67,5 +67,5 @@ export async function readLabels(files, { manualDate, onProgress } = {}) {
     orphan: !!o.orphan,
     warnings: o.warnings || [],
   }));
-  return { orders, log: log.concat(combined.log), pages: pages.length, files: list.map((f) => f.name), fileList: list, pageList: pages.map((p) => ({ fileIndex: p.fileIndex, filePage: p.filePage })) };
+  return { orders, log: log.concat(combined.log), pages: pages.length, files: list.map((f) => f.name), fileList: list, pageList: pages.map((p, i) => ({ fileIndex: p.fileIndex, filePage: p.filePage, start: combined.starts[i] !== false })) };
 }
