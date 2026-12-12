@@ -7,6 +7,7 @@ import { readFile, stat, mkdir } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BlobsServer } from '@netlify/blobs/server';
+import { stripVersion } from './stamp.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const pub = join(root, 'public');
@@ -53,13 +54,13 @@ http.createServer(async (req, res) => {
       if (r) return send(res, r);
     }
     if (url.pathname.startsWith('/api/')) return send(res, await api(request));
-    let p = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
+    let p = normalize(decodeURIComponent(stripVersion(url.pathname))).replace(/^(\.\.[/\\])+/, '');
     if (p.endsWith('/')) p += 'index.html';
     const file = join(pub, p);
     if (!file.startsWith(pub)) throw new Error('yol');
     const s = await stat(file).catch(() => null);
     if (!s || !s.isFile()) { res.writeHead(404); return res.end('Bulunamadı'); }
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
     res.end(await readFile(file));
   } catch (e) {
     console.error(e);

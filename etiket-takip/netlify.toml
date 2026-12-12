@@ -1,7 +1,8 @@
 # Etiket Takip — Netlify ayarları (bu klasör "base directory" olarak kullanılır)
 [build]
   publish = "public"
-  command = "echo 'Derleme gerekmiyor'"
+  # Derleme yok; yalnızca index.html'deki /v/dev/ öneki JS/CSS içerik özetiyle değiştirilir (önbellek kırma)
+  command = "node scripts/stamp.mjs"
 
 [functions]
   directory = "netlify/functions"
@@ -9,6 +10,12 @@
 
 [build.environment]
   NODE_VERSION = "20"
+
+# Sürümlü varlık adresleri: /v/<sürüm>/assets/... → /assets/... (bkz. scripts/stamp.mjs)
+[[redirects]]
+  from = "/v/:ver/*"
+  to = "/:splat"
+  status = 200
 
 [[headers]]
   for = "/*"
@@ -27,3 +34,34 @@
   for = "/assets/vendor/*"
   [headers.values]
     Cache-Control = "public, max-age=604800"
+
+# Uygulama kodu ve sayfalar: tarayıcı her açılışta sunucuya sorar (değişmediyse 304, eski JS kullanılmaz)
+[[headers]]
+  for = "/assets/js/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/css/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/v/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/login.html"
+  [headers.values]
+    Cache-Control = "no-cache"

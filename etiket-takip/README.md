@@ -95,6 +95,7 @@ Ekranda sütun başlıklarına tıklayarak veya sıralama kutusundan sıralayabi
 - Veriler Netlify Blobs'ta tutulur; tüm kullanıcılar aynı veriyi görür. PDF'ler tarayıcıda okunur, sunucuya yalnızca sipariş bilgileri gönderilir.
 - Kayıtlar gün gün saklanır ve varsayılan olarak **365 gün** tutulur; süre *Ayarlar*dan değiştirilebilir.
 - *Ayarlar → Tam yedek indir* ile tüm veriyi JSON olarak alın; aynı ekrandan geri yükleyebilirsiniz.
+- Her yayında `index.html` JS/CSS'i sürümlü adresten (`/v/<içerik özeti>/assets/...`) yükler; kod değişince tarayıcılar eski JS'i kullanamaz, sayfayı yenilemek yeterlidir. Uygulama dosyaları `no-cache` ile sunulur.
 - Giriş, yükleme, silme ve ayar değişiklikleri *İşlem geçmişi*nde kullanıcı adıyla tutulur. 5 hatalı girişte hesap 5 dakika kilitlenir.
 
 ## Gizlilik ve güvenlik
@@ -131,6 +132,7 @@ etiket-takip/
   public/assets/js/shared/        tarayıcı ve sunucunun ortak kullandığı mantık
                                   (etiket ayrıştırıcı, eşleştirici, kampanya hesabı)
   scripts/dev-server.mjs          Netlify olmadan yerel çalıştırma
+  scripts/stamp.mjs               önbellek kırma (Netlify derleme komutu)
   scripts/test.mjs                çekirdek mantık testleri
 ```
 

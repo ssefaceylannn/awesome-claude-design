@@ -639,4 +639,58 @@ await test('Aynı içeriğe göre sırala: eşsiz başta, gruplar azdan kalabal�
   assert.deepEqual(S2.order, [2, 3, 1, 4]); // eşsiz Y (bağlanamayan devamıyla) başta
 });
 
+await test('Aynı içeriğe göre sırala: 2\'liler, 3\'lüler, 4\'lüler karışık gelse de eşsizler başta ve en kalabalık grup en sonda', async () => {
+  const { sortByContent } = await import('../public/assets/js/shared/sortlabels.js');
+  // Kaynak sıra (her sipariş tek sayfa): D A B D U1 A E B D C A U2 D B E
+  const seq = ['D', 'A', 'B', 'D', 'U1', 'A', 'E', 'B', 'D', 'C', 'A', 'U2', 'D', 'B', 'E'];
+  const st = seq.map(() => ({ start: true }));
+  const orders = seq.map((name, i) => ({ orderNo: `${name}${i}`, pageNos: [i + 1], items: [{ name, qty: 1 }] }));
+  const S = sortByContent(st, orders);
+  const names = S.order.map((p) => seq[p - 1]);
+  // Eşsizler (U1, C, U2) kaynak sırasıyla başta; E×2, A×3, B×3 (eşitte önce görülen önce), D×4 en sonda
+  assert.deepEqual(names, ['U1', 'C', 'U2', 'E', 'E', 'A', 'A', 'A', 'B', 'B', 'B', 'D', 'D', 'D', 'D']);
+  assert.deepEqual(S.groups.map((g) => g.blocks.length), [2, 3, 3, 4]);
+  // Gruplar her zaman azdan kalabalığa: her grup bir öncekinden küçük olamaz
+  for (let i = 1; i < S.groups.length; i++) assert.ok(S.groups[i].blocks.length >= S.groups[i - 1].blocks.length);
+  // Adet farkı ayrı içeriktir: 2x A, 1x A ile aynı grup değildir
+  const S2 = sortByContent([{ start: true }, { start: true }, { start: true }, { start: true }, { start: true }], [
+    { pageNos: [1], items: [{ name: 'A', qty: 2 }] }, { pageNos: [2], items: [{ name: 'A', qty: 1 }] }, { pageNos: [3], items: [{ name: 'A', qty: 1 }] },
+    { pageNos: [4], items: [{ name: 'B', qty: 1 }] }, { pageNos: [5], items: [{ name: 'B', qty: 1 }] }]);
+  assert.deepEqual(S2.order, [1, 2, 3, 4, 5]);
+  assert.deepEqual(S2.unique.length, 1);
+});
+
+await test('Önbellek kırma: index.html sürümlü adres alır, sürüm JS/CSS değişince değişir', async () => {
+  const { assetVersion, stampHtml, stripVersion, PLACEHOLDER } = await import('./stamp.mjs');
+  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'stamp-'));
+  try {
+    await mkdir(join(dir, 'assets/js/shared'), { recursive: true });
+    await mkdir(join(dir, 'assets/css'), { recursive: true });
+    await writeFile(join(dir, 'assets/js/app.js'), 'a');
+    await writeFile(join(dir, 'assets/js/shared/sortlabels.js'), 'eski');
+    await writeFile(join(dir, 'assets/css/app.css'), 'c');
+    const v1 = await assetVersion(dir);
+    assert.equal(await assetVersion(dir), v1);
+    await writeFile(join(dir, 'assets/js/shared/sortlabels.js'), 'yeni'); // iç içe bir modül değişti
+    const v2 = await assetVersion(dir);
+    assert.notEqual(v1, v2);
+    assert.match(v2, /^[0-9a-f]{12}$/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+  const idx = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  for (const a of ['assets/js/app.js', 'assets/css/app.css']) assert.ok(idx.includes(PLACEHOLDER + a), `index.html ${a} sürümlü olmalı`);
+  const out = stampHtml(idx, 'abc123');
+  assert.ok(!out.includes(PLACEHOLDER) && out.includes('/v/abc123/assets/js/app.js'));
+  assert.throws(() => stampHtml(idx, '../x'), /Geçersiz/);
+  assert.equal(stripVersion('/v/abc123/assets/js/pages/karma.js'), '/assets/js/pages/karma.js');
+  assert.equal(stripVersion('/v/dev/assets/css/app.css'), '/assets/css/app.css');
+  assert.equal(stripVersion('/assets/js/app.js'), '/assets/js/app.js');
+  // Netlify yönlendirmesi ve derleme komutu yerinde
+  const toml = await readFile(new URL('../netlify.toml', import.meta.url), 'utf8');
+  assert.match(toml, /command = "node scripts\/stamp\.mjs"/);
+  assert.match(toml, /from = "\/v\/:ver\/\*"\s+to = "\/:splat"\s+status = 200/);
+});
+
 console.log(`\n${passed} test geçti`);
