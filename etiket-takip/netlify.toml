@@ -1,7 +1,8 @@
 # Etiket Takip — Netlify ayarları (bu klasör "base directory" olarak kullanılır)
 [build]
   publish = "public"
-  command = "echo 'Derleme gerekmiyor'"
+  # Derleme yok; yalnızca HTML'deki ?v= sürüm parametreleri bu yayının commit kimliğiyle doldurulur (önbellek kırma)
+  command = "node scripts/stamp.mjs"
 
 [functions]
   directory = "netlify/functions"
@@ -27,3 +28,25 @@
   for = "/assets/vendor/*"
   [headers.values]
     Cache-Control = "public, max-age=604800"
+
+# Uygulama kodu ve sayfalar her açılışta sunucuya sorulur (değişmediyse 304, hızlı); eski kod önbellekten yüklenmez.
+# Sürüm parametresi taşımayan modüller (sayfaların içinden yüklenen core/ ve shared/ dosyaları) de böylece hep güncel.
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/*.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/js/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/css/*"
+  [headers.values]
+    Cache-Control = "no-cache"

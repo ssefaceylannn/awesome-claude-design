@@ -5,9 +5,17 @@
 // başlayan sayfa ve ardından gelen bütün devam sayfalarıdır (okuyucu siparişe bağlayamasa bile).
 import { fold } from './text.js';
 
-/** Siparişin içeriği (etikette yazdığı gibi; sıra ve büyük/küçük harf önemsiz): "1x Lavanta + 1x Okyanus" */
+/**
+ * Siparişin içeriği (etikette yazdığı gibi; sıra ve büyük/küçük harf önemsiz): "1x Lavanta + 1x Okyanus".
+ * Aynı ürün etikette iki satıra bölünmüşse ("1x Lavanta" + "1x Lavanta") adetleri toplanır, "2x Lavanta" ile aynı sayılır.
+ */
 export function contentKey(items) {
-  return (items || []).map((it) => `${it.qty}x ${fold(it.name)}`).sort().join(' + ');
+  const qty = new Map();
+  for (const it of items || []) {
+    const k = fold(it.name);
+    qty.set(k, (qty.get(k) || 0) + (Number(it.qty) || 1));
+  }
+  return [...qty].map(([name, q]) => `${q}x ${name}`).sort().join(' + ');
 }
 export const contentLabel = (items) => (items || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'tr')).map((it) => `${it.qty}x ${it.name}`).join(' + ');
 
