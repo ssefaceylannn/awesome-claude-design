@@ -639,4 +639,40 @@ await test('Aynı içeriğe göre sırala: eşsiz başta, gruplar azdan kalabal�
   assert.deepEqual(S2.order, [2, 3, 1, 4]); // eşsiz Y (bağlanamayan devamıyla) başta
 });
 
+await test('Aynı içeriğe göre sırala: karışık PDF\'te eşsizler → 2\'li → 3\'lü → 4\'lü (en kalabalık en sonda), grup içi sıra korunur', async () => {
+  const { sortByContent } = await import('../public/assets/js/shared/sortlabels.js');
+  // Sayfa sırası: D A B D C A D E B A D F  (D×4, A×3, B×2, C/E/F eşsiz)
+  const seqNames = ['D', 'A', 'B', 'D', 'C', 'A', 'D', 'E', 'B', 'A', 'D', 'F'];
+  const st = seqNames.map(() => ({ start: true }));
+  const orders = seqNames.map((name, i) => ({ orderNo: `${name}${i + 1}`, pageNos: [i + 1], items: [{ name, qty: 1 }] }));
+  const S = sortByContent(st, orders);
+  const names = S.order.map((p) => seqNames[p - 1]);
+  assert.deepEqual(names, ['C', 'E', 'F', 'B', 'B', 'A', 'A', 'A', 'D', 'D', 'D', 'D']);
+  assert.deepEqual(S.order, [5, 8, 12, 3, 9, 2, 6, 10, 1, 4, 7, 11]); // eşsizler ve grup içi PDF'teki sırayla
+  assert.deepEqual(S.groups.map((g) => g.blocks.length), [2, 3, 4]);
+  for (let i = 1; i < S.groups.length; i++) assert.ok(S.groups[i - 1].blocks.length <= S.groups[i].blocks.length);
+  // Adet farkı ayrı içeriktir: 2x D, 1x D ile aynı grupta değildir
+  const S2 = sortByContent([{ start: true }, { start: true }, { start: true }], [
+    { pageNos: [1], items: [{ name: 'D', qty: 2 }] }, { pageNos: [2], items: [{ name: 'D', qty: 1 }] }, { pageNos: [3], items: [{ name: 'd', qty: 2 }] }]);
+  assert.deepEqual(S2.order, [2, 1, 3]);
+});
+
+await test('Önbellek: giriş dosyaları package.json sürümüyle (?v=) yüklenir, JS/CSS her açılışta yeniden doğrulanır', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const rd = (p) => readFile(new URL(p, import.meta.url), 'utf8');
+  const { version } = JSON.parse(await rd('../package.json'));
+  for (const page of ['../public/index.html', '../public/login.html']) {
+    const h = await rd(page);
+    const refs = [...h.matchAll(/(?:src|href)="(\/assets\/(?:js|css)\/[^"]+)"/g)].map((m) => m[1]);
+    assert.ok(refs.length >= 3, page);
+    for (const r of refs) assert.ok(r.endsWith(`?v=${version}`), `${page}: ${r} sürümsüz ya da eski sürümde`);
+  }
+  for (const toml of ['../netlify.toml', '../../netlify.toml']) {
+    const t = await rd(toml);
+    for (const path of ['/assets/js/*', '/assets/css/*', '/*.html']) {
+      assert.match(t, new RegExp(`for = "${path.replace(/[.*/]/g, '\\$&')}"\\s*\\n\\s*\\[headers\\.values\\]\\s*\\n\\s*Cache-Control = "no-cache"`), `${toml}: ${path}`);
+    }
+  }
+});
+
 console.log(`\n${passed} test geçti`);

@@ -34,12 +34,14 @@ const ROLE_LABEL = { admin: 'Yönetici', personel: 'Personel', izleyici: 'İzley
 const pages = {};
 let cleanup = null;
 let current = null;
+// Yayındaki sürüm (index.html'deki ?v=); ekranda eski dosya mı yüklendiği buradan anlaşılır
+const VERSION = new URL(import.meta.url).searchParams.get('v') || '';
 
 function sidebar() {
   const u = state.me;
   mount($('#sidebar'), html`
     <div class="brandmark"><div class="logo">${icon('scan')}</div>
-      <div><b>Etiket Takip</b><small>Sipariş & Üretim Planlama</small></div></div>
+      <div><b>Etiket Takip</b><small>Sipariş & Üretim Planlama${VERSION ? ` · v${VERSION}` : ''}</small></div></div>
     <nav class="nav">${NAV.map((g) => {
       const items = g.items.filter((i) => !i.role || can(i.role));
       return items.length ? html`<div class="nav-group"><span>${g.group}</span>${items.map((i) => html`<a href="#/${i.id}" data-id="${i.id}" title="${i.label}">${icon(i.icon)}<span>${i.label}</span><span class="count hidden" data-count="${i.id}"></span></a>`)}</div>` : '';

@@ -23,3 +23,25 @@
     Cross-Origin-Opener-Policy = "same-origin"
     # Yalnızca kendi sunucumuzdan betik/stil/yazı tipi; dış sitelere veri gönderimi (connect-src) kapalı
     Content-Security-Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
+# Uygulama dosyaları her açılışta sunucuya sorulur (değişmediyse 304, indirme yok): yeni sürüm yayınlanınca
+# tarayıcı eski JS/CSS'i önbellekten kullanmaz. Giriş dosyalarındaki ?v= sürümü package.json ile aynı tutulur.
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/*.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/js/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/css/*"
+  [headers.values]
+    Cache-Control = "no-cache"

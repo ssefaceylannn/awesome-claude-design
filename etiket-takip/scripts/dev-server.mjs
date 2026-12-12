@@ -59,7 +59,7 @@ http.createServer(async (req, res) => {
     if (!file.startsWith(pub)) throw new Error('yol');
     const s = await stat(file).catch(() => null);
     if (!s || !s.isFile()) { res.writeHead(404); return res.end('Bulunamadı'); }
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
     res.end(await readFile(file));
   } catch (e) {
     console.error(e);
