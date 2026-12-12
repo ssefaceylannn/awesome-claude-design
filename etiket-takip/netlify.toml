@@ -27,3 +27,25 @@
   for = "/assets/vendor/*"
   [headers.values]
     Cache-Control = "public, max-age=604800"
+
+# Uygulama dosyaları her açılışta sunucuya sorulur (değişmediyse 304, indirme yok): yeni sürüm yayınlanınca
+# tarayıcı eski JS/CSS'i önbellekten kullanmaz. Giriş dosyalarındaki ?v= sürümü package.json ile aynı tutulur.
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/*.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/js/*"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/assets/css/*"
+  [headers.values]
+    Cache-Control = "no-cache"
