@@ -5,6 +5,10 @@ import { isArchiveOnly } from './shared/matcher.js';
 import { brandResolved } from './shared/calc.js';
 import { mountProductSearch } from './core/search.js';
 
+// Sürüm (index.html'de app.js?v=… ; Netlify derlemesi commit kimliğiyle doldurur): sayfa modülleri de aynı sürümle
+// istenir, böylece yayından sonra tarayıcı önbelleğindeki eski sayfa kodu kullanılmaz.
+const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
+
 const NAV = [
   { group: 'Operasyon', items: [
     { id: 'dashboard', label: 'Genel Bakış', icon: 'dashboard' },
@@ -111,7 +115,7 @@ async function route() {
   mount(el, html`<div class="loading"><div class="spin"></div><span>Yükleniyor…</span></div>`);
   document.title = `${item.label} · Etiket Takip`;
   try {
-    if (!pages[id]) pages[id] = (await import(`./pages/${id}.js`)).default;
+    if (!pages[id]) pages[id] = (await import(`./pages/${id}.js${BUILD ? `?v=${BUILD}` : ''}`)).default;
     if (current !== id) return;
     const ctx = {
       el,

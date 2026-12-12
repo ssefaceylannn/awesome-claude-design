@@ -637,6 +637,17 @@ await test('Aynı içeriğe göre sırala: eşsiz başta, gruplar azdan kalabal�
   // Okuyucu devam sayfasını siparişe bağlayamasa bile (start:false) önceki sayfasıyla birlikte taşınır
   const S2 = sortByContent([{ start: true }, { start: true }, { start: false }, { start: true }], [{ pageNos: [1], items: it('X') }, { pageNos: [2], items: it('Y') }, { pageNos: [4], items: it('X') }]);
   assert.deepEqual(S2.order, [2, 3, 1, 4]); // eşsiz Y (bağlanamayan devamıyla) başta
+  // Tam istenen sıra: eşsizler, sonra 2'liler, 3'lüler, 4'lüler (en kalabalık en sonda); girdi sırası karışık
+  const mk = (seq) => seq.map((name, i) => ({ orderNo: String(i + 1), pageNos: [i + 1], items: it(name) }));
+  const seq = ['D', 'A', 'X', 'B', 'A', 'D', 'Y', 'A', 'D', 'B', 'D', 'A', 'Z', 'B'];
+  const S3 = sortByContent(seq.map(() => ({ start: true })), mk(seq));
+  assert.equal(S3.order.map((p) => seq[p - 1]).join(''), 'XYZ' + 'BBB' + 'DDDD' + 'AAAA'); // D ve A 4'er: eşitte ilk görülen önce
+  assert.deepEqual(S3.groups.map((g) => g.blocks.length), [3, 4, 4]);
+  const S4 = sortByContent(['A', 'A', 'B', 'C', 'B', 'A', 'C', 'C', 'C', 'E'].map(() => ({ start: true })), mk(['A', 'A', 'B', 'C', 'B', 'A', 'C', 'C', 'C', 'E']));
+  assert.deepEqual(S4.order, [10, 3, 5, 1, 2, 6, 4, 7, 8, 9]); // E (eşsiz), B×2, A×3, C×4
+  // Aynı ürün iki satıra bölünmüş etiket = "2x" yazan etiket
+  const { contentKey } = await import('../public/assets/js/shared/sortlabels.js');
+  assert.equal(contentKey([{ name: 'Lavanta', qty: 1 }, { name: 'lavanta', qty: '1' }]), contentKey([{ name: 'Lavanta', qty: 2 }]));
 });
 
 console.log(`\n${passed} test geçti`);
