@@ -117,6 +117,8 @@ const SANITIZE = {
         end: ymdOrEmpty(c.end),
         createdAt: str(c.createdAt, 40) || nowIso(),
         createdBy: str(c.createdBy, 60),
+        // Durdurulduğu aralıklar: bu günlerdeki siparişlere uygulanmaz (öncesi ve sonrası korunur)
+        pauses: (Array.isArray(c.pauses) ? c.pauses : []).filter((p) => p && isYmd(p.from)).slice(-50).map((p) => ({ from: p.from, to: ymdOrEmpty(p.to) })),
       };
     });
   },
@@ -196,6 +198,29 @@ function stockTimes(v) {
   const ok = v.map((t) => String(t).trim().replace('.', ':')).map((t) => (/^\d:\d\d$/.test(t) ? '0' + t : t))
     .filter((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t) && t >= STOCK_TIME_RANGE[0] && t <= STOCK_TIME_RANGE[1]);
   return [...new Set(ok)].sort().slice(0, 12);
+}
+
+/**
+ * Kampanya yalnızca kendi tarih aralığını etkiler: yeni kampanyada başlangıç boşsa bugün olur;
+ * durdurulunca o günden itibaren hesaplanmaz (geçmiş korunur), yeniden başlatılınca durdurma aralığı kapanır.
+ */
+function campaignTransitions(list, old) {
+  const prev = new Map(old.map((c) => [c.id, c]));
+  const t = todayTR();
+  return list.map((c) => {
+    const o = prev.get(c.id);
+    if (!o) {
+      const start = c.start || t;
+      return { ...c, start, pauses: c.active ? [] : [{ from: start, to: '' }] };
+    }
+    let pauses = (o.pauses || []).map((p) => ({ ...p }));
+    const open = pauses.length && !pauses[pauses.length - 1].to ? pauses[pauses.length - 1] : null;
+    if (o.active && !c.active && !open) pauses.push({ from: t, to: '' });
+    if (!o.active && c.active && open) {
+      if (open.from >= t) pauses.pop(); else open.to = addDays(t, -1);
+    }
+    return { ...c, pauses };
+  });
 }
 
 /** Google E-Tablolar bağlantısı/kimliği → { id, tab }. Başka adresler kabul edilmez. */
@@ -402,7 +427,7 @@ async function importOrders(req, user) {
   // Mevcut kayıtları dizinden oku
   const buckets = new Map();
   for (const o of orders) if (!o.orphan && o.orderNo) buckets.set(bucketKey(o.orderNo), null);
-  await pmap([...buckets.keys()], 16, async (k) => buckets.set(k, await getJSON(k, {})));
+  await pmap([...buckets.keys()], 32, async (k) => buckets.set(k, await getJSON(k, {})));
   const lastOrder = await getJSON('meta/last-order');
 
   const seen = new Map(); // k → bu yüklemedeki ilk görülüşünün hedef kaydı (devam etiketi için)
@@ -468,7 +493,7 @@ async function importOrders(req, user) {
     if (!byBucket.has(bk)) byBucket.set(bk, []);
     byBucket.get(bk).push(r);
   }
-  await pmap([...byBucket.entries()], 12, async ([bk, rs]) => {
+  await pmap([...byBucket.entries()], 32, async ([bk, rs]) => {
     await update(bk, (idx) => {
       for (const r of rs) {
         if (idx[r.k]) { r.status = 'dup'; r.existingDate = idx[r.k]; r.note = 'Başka bir kullanıcı az önce kaydetti'; }
@@ -852,6 +877,7 @@ export default async (req) => {
       const cfg = await update('config', (c) => {
         // Site ayarları (kayıt saklama süresi, yok sayılan kelimeler) yalnızca site sahibince değişir; diğer
         // yöneticilerin kaydettiği ayarlarda (stok tablosu, marka kuralları) bu alanlar olduğu gibi kalır
+        if (section === 'campaigns') value = campaignTransitions(value, (c && c.campaigns) || []);
         if (section === 'settings' && !isOwner(user)) {
           const cur = { ...DEFAULT_CONFIG().settings, ...((c && c.settings) || {}) };
           value = { ...value, retentionDays: cur.retentionDays, noiseWords: cur.noiseWords };

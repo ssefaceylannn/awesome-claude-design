@@ -84,7 +84,8 @@ export function createContext(config) {
   const labelOf = (p) => (!p ? '(silinmiş ürün)' : nameCount.get(nameKey(p)) > 1 && p.brand ? `${p.name} (${p.brand})` : p.name);
   const label = (id) => labelOf(productsById.get(id));
   // Arşivlenen kampanyalar kendi tarih aralığında geçmiş raporlarda sayılmaya devam eder
-  const campaigns = (config.campaigns || []).filter((c) => c.active).map(normCampaign);
+  // Durdurulmuş kampanya, durdurulmadan önceki günlerde hesaplanmaya devam eder (eski kayıtlarda aralık yoksa hiç)
+  const campaigns = (config.campaigns || []).filter((c) => c.active || (c.pauses && c.pauses.length)).map(normCampaign);
   return { config, match, matchFor, resolveStore, products, productsById, label, labelOf, campaigns, stores: config.stores || [], native, listed: (p, store) => !!(extra.get(p.id) && extra.get(p.id).has(store.id)) };
 }
 
@@ -118,6 +119,8 @@ export function normCampaign(c) {
 function campaignApplies(c, o, store, platform) {
   if (c.start && o.date < c.start) return false;
   if (c.end && o.date > c.end) return false;
+  // Durdurulduğu günler (durdurmadan önceki ve yeniden başlatıldıktan sonraki siparişler etkilenmez)
+  for (const p of c.pauses || []) if (o.date >= p.from && (!p.to || o.date <= p.to)) return false;
   if (c.storeIds.length) {
     const inList = !!(store && c.storeIds.includes(store.id));
     if (c.storeMode === 'exclude' ? inList : !inList) return false;

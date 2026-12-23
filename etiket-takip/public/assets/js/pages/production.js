@@ -1,6 +1,6 @@
 // Üretim / sevk listesi: katalog sırasına göre gönderilecek adetler.
-import { html, mount, icon, n, pct, toast, busy, emptyState, rangeLabel, esc, pBadge, multiSelect, collator } from '../core/ui.js';
-import { state, fetchOrders, getRange } from '../core/api.js';
+import { html, mount, icon, n, pct, toast, busy, emptyState, rangeLabel, esc, pBadge, multiSelect, collator, trDateTime, personName } from '../core/ui.js';
+import { api, state, fetchOrders, getRange } from '../core/api.js';
 import { aggregate, productionRows } from '../shared/calc.js';
 import { rangePicker, storeFilters, filterLabel } from '../core/widgets.js';
 import { exportProduction, exportFixedList } from '../core/excel.js';
@@ -12,7 +12,18 @@ export default async function productionPage(ctx) {
   let view = 'list';
   let R = null;
   // Kayıt geçmişindeki "Rapor": yalnızca o yüklemenin siparişleri
-  let batch = /^[0-9a-z-]{10,40}$/.test(ctx.params.batch || '') ? ctx.params.batch : '';
+  let batchIds = /^[0-9a-z-]{10,40}$/.test(ctx.params.batch || '') ? [ctx.params.batch] : [];
+  let half = ''; // '' tüm gün · 'am' öğleden önce · 'pm' öğleden sonra (yükleme saatine göre)
+  let batches = [], dayOrders = [];
+  const hourOf = (iso) => new Date(iso).getHours();
+  /** Seçili yüklemeler: elle seçilenler ya da öğleden önce/sonra yapılanlar */
+  const chosenIds = () => (batchIds.length ? batchIds : half ? batches.filter((b) => (half === 'am') === (hourOf(b.at) < 12)).map((b) => b.id) : []);
+  const scopeText = () => {
+    const ids = chosenIds();
+    if (!ids.length && !half) return '';
+    const what = half && !batchIds.length ? (half === 'am' ? 'öğleden önceki yüklemeler' : 'öğleden sonraki yüklemeler') : `${ids.length} yükleme`;
+    return ` · ${what}`;
+  };
   // Ekran görünümü (Excel "sabit liste"yi etkilemez)
   let sortKey = 'catalog', sortDir = 1, q = '', cats = [], onlyCamp = false;
 
@@ -23,6 +34,8 @@ export default async function productionPage(ctx) {
       <div id="range"></div>
       <div id="fStores" style="width:210px"></div>
       <div id="fPf" style="width:180px"></div>
+      <div id="fBatch" style="width:270px;max-width:100%"></div>
+      <div class="seg" id="half"><button type="button" data-h="">Tüm gün</button><button type="button" data-h="am">Öğleden önce</button><button type="button" data-h="pm">Öğleden sonra</button></div>
       <label class="switch small"><input type="checkbox" id="zero" ${includeZero ? 'checked' : ''}> Satışı olmayan ürünleri de göster</label>
     </div>
     <div class="card-f row wrap" style="gap:10px">
@@ -43,14 +56,37 @@ export default async function productionPage(ctx) {
   const $ = (s) => ctx.el.querySelector(s);
 
   rangePicker($('#range'), { onChange: (f, t) => { from = f; to = t; load(); } });
-  filter = storeFilters($('#fStores'), $('#fPf'), (f) => { filter = f; load(); });
+  filter = storeFilters($('#fStores'), $('#fPf'), (f) => { filter = f; compute(); });
   $('#zero').addEventListener('change', (e) => { includeZero = e.target.checked; localStorage.setItem('et-zero', includeZero ? '1' : '0'); render(); });
   const allCats = [...new Set(state.config.products.map((p) => p.category).filter(Boolean))].sort(collator.compare);
   multiSelect($('#fCat'), { options: allCats.map((c) => ({ id: c, label: c })), allLabel: 'Tüm kategoriler', onChange: (v) => { cats = v; render(); } });
   $('#q').addEventListener('input', (e) => { q = e.target.value.toLocaleLowerCase('tr-TR').trim(); render(); });
   $('#onlyCamp').addEventListener('change', (e) => { onlyCamp = e.target.checked; render(); });
   $('#sort').addEventListener('change', (e) => { const [k, d] = e.target.value.split(':'); sortKey = k; sortDir = +d || 1; render(); });
-  $('#body').addEventListener('click', (e) => { if (e.target.id === 'allBatches') { e.preventDefault(); batch = ''; load(); } });
+  $('#body').addEventListener('click', (e) => { if (e.target.id === 'allBatches') { e.preventDefault(); batchIds = []; half = ''; drawBatches(); compute(); } });
+  $('#half').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-h]');
+    if (!b) return;
+    half = b.dataset.h; batchIds = [];
+    drawBatches(); compute();
+  });
+  /** Tarih aralığındaki yüklemeler (saatleriyle); her seferinde yeni kap */
+  function drawBatches() {
+    $('#half').querySelectorAll('[data-h]').forEach((b) => b.classList.toggle('on', b.dataset.h === (batchIds.length ? '-' : half)));
+    const host = $('#fBatch');
+    host.innerHTML = '';
+    const el = document.createElement('div');
+    host.appendChild(el);
+    const cnt = new Map();
+    for (const o of dayOrders) if (o.batch) cnt.set(o.batch, (cnt.get(o.batch) || 0) + 1);
+    const list = batches.filter((b) => cnt.has(b.id));
+    multiSelect(el, {
+      options: list.map((b) => ({ id: b.id, label: `${trDateTime(b.at)} · ${personName(b.by)} · ${n(cnt.get(b.id))} sipariş`, group: hourOf(b.at) < 12 ? 'Öğleden önce' : 'Öğleden sonra' })),
+      selected: chosenIds(),
+      allLabel: list.length ? `Tüm yüklemeler (${list.length})` : 'Yükleme yok',
+      onChange: (v) => { batchIds = v; half = ''; $('#half').querySelectorAll('[data-h]').forEach((b) => b.classList.toggle('on', !v.length && b.dataset.h === '')); compute(); },
+    });
+  }
 
   /** Ekranda gösterilecek satırlar: filtre + sıralama */
   function viewRows() {
@@ -74,24 +110,35 @@ export default async function productionPage(ctx) {
   async function load() {
     mount($('#body'), html`<div class="loading"><div class="spin"></div><span>Hesaplanıyor…</span></div>`);
     try {
-      const all = await fetchOrders(from, to);
+      const [all, bt] = await Promise.all([fetchOrders(from, to), api.get('batches?limit=100').catch(() => ({ batches: [] }))]);
       if (!ctx.isCurrent()) return;
-      const orders = batch ? all.filter((o) => o.batch === batch) : all;
-      R = aggregate(orders, state.ctx, filter);
-      render();
+      dayOrders = all;
+      batches = (bt.batches || []).slice().sort((a, b) => a.at.localeCompare(b.at));
+      const known = new Set(dayOrders.map((o) => o.batch));
+      batchIds = batchIds.filter((x) => known.has(x));
+      drawBatches();
+      compute();
     } catch (e) { mount($('#body'), html`<div class="callout err">${icon('alert')}<div class="c">${e.message}</div></div>`); }
+  }
+
+  function compute() {
+    const ids = chosenIds();
+    const set = new Set(ids);
+    const orders = ids.length || half ? dayOrders.filter((o) => set.has(o.batch)) : dayOrders;
+    R = aggregate(orders, state.ctx, filter);
+    render();
   }
 
   function render() {
     if (!R) return;
-    ctx.setSub(`${rangeLabel(from, to)} · ${filterLabel(filter)}${batch ? ' · tek yükleme' : ''}`);
+    ctx.setSub(`${rangeLabel(from, to)} · ${filterLabel(filter)}${scopeText()}`);
     const rows = viewRows();
     const unmatchedUnits = [...R.unmatched.values()].reduce((s, u) => s + u.units, 0);
     const maxT = Math.max(1, ...rows.map((r) => r.total));
     const stores = [...R.stores.values()];
 
     mount($('#body'), html`<div class="stack">
-      ${batch ? html`<div class="callout info">${icon('history')}<div class="c"><b>Yalnızca seçilen yüklemenin siparişleri gösteriliyor</b><a href="#" id="allBatches">Bu tarihlerdeki tüm siparişleri göster</a></div></div>` : ''}
+      ${scopeText() ? html`<div class="callout info">${icon('history')}<div class="c"><b>Yalnızca ${scopeText().slice(3)} gösteriliyor</b><a href="#" id="allBatches">Bu tarihlerdeki tüm siparişleri göster</a></div></div>` : ''}
       <div class="kpis">
         <div class="kpi"><div class="l">${icon('receipt')}Sipariş</div><div class="v">${n(R.orders)}</div><div class="s">${stores.length} mağazadan</div></div>
         <div class="kpi"><div class="l">${icon('box')}Etiketteki ürün</div><div class="v">${n(R.labelUnits)}</div><div class="s">${R.orders ? (R.labelUnits / R.orders).toLocaleString('tr-TR', { maximumFractionDigits: 2 }) : 0} / sipariş</div></div>
@@ -171,11 +218,11 @@ export default async function productionPage(ctx) {
       try {
         if (x === 'full') {
           busy(btn, true, 'Hazırlanıyor…');
-          await exportProduction({ R, ctx: state.ctx, from, to, filterLabel: filterLabel(filter), includeZero, user: state.me.username });
+          await exportProduction({ R, ctx: state.ctx, from, to, filterLabel: filterLabel(filter) + scopeText(), includeZero, user: state.me.username });
           toast('Excel indirildi', 'ok');
         } else if (x === 'fixed') {
           busy(btn, true, 'Hazırlanıyor…');
-          await exportFixedList({ R, ctx: state.ctx, from, to, filterLabel: filterLabel(filter) });
+          await exportFixedList({ R, ctx: state.ctx, from, to, filterLabel: filterLabel(filter) + scopeText() });
           toast('Sabit sıralı liste indirildi', 'ok');
         } else if (x === 'copyQty') {
           await copyText(fixedValues().map((r) => r[1]).join('\n'), `${state.ctx.products.length} satır adet kopyalandı`);
@@ -192,7 +239,7 @@ export default async function productionPage(ctx) {
     if (!R) return;
     const rows = productionRows(R, state.ctx, { includeZero });
     document.getElementById('print').innerHTML = `<h1>Üretim / Sevk Listesi</h1>
-      <p>${esc(rangeLabel(from, to))} · ${esc(filterLabel(filter))} · ${n(R.orders)} sipariş · ${n(R.campaignOrders)} kampanyalı sipariş</p>
+      <p>${esc(rangeLabel(from, to))} · ${esc(filterLabel(filter) + scopeText())} · ${n(R.orders)} sipariş · ${n(R.campaignOrders)} kampanyalı sipariş</p>
       <table><thead><tr><th>#</th><th>Ürün</th><th class="num">Etiket</th><th class="num">Kampanya</th><th class="num">Gönderilecek</th><th class="box">✓</th></tr></thead><tbody>
       ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(state.ctx.labelOf(r.product))}</td><td class="num">${n(r.labelUnits)}</td><td class="num">${r.campaignUnits ? '+' + n(r.campaignUnits) : ''}</td><td class="num"><b>${n(r.total)}</b></td><td class="box"></td></tr>`).join('')}
       <tr><td></td><td><b>TOPLAM</b></td><td class="num">${n(rows.reduce((s, r) => s + r.labelUnits, 0))}</td><td class="num">+${n(rows.reduce((s, r) => s + r.campaignUnits, 0))}</td><td class="num"><b>${n(rows.reduce((s, r) => s + r.total, 0))}</b></td><td></td></tr>

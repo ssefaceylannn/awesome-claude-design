@@ -650,4 +650,22 @@ await test('Aynı içeriğe göre sırala: eşsiz başta, gruplar azdan kalabal�
   assert.equal(contentKey([{ name: 'Lavanta', qty: 1 }, { name: 'lavanta', qty: '1' }]), contentKey([{ name: 'Lavanta', qty: 2 }]));
 });
 
+await test('Kampanya yalnızca kendi tarihlerinde: başlangıç öncesi yok, durdurulan günler yok, durdurma öncesi korunur', () => {
+  const ps = [{ id: 'g', name: 'Ginger Shot' }];
+  const base = { id: 'k1', name: '2 al 1 hediye', active: true, condition: 'qty', minQty: 2, mode: 'once', rewards: [{ productId: 'g', qty: 1 }], start: '2026-12-10', end: '' };
+  const ctxOf = (c) => createContext({ products: ps, stores: [], campaigns: [c], aliases: {}, settings: {} });
+  const gift = (ctx, date) => computeOrder({ k: date, date, sender: 'X', items: [{ name: 'Ginger Shot', qty: 2 }] }, ctx).rewards.length;
+  let ctx = ctxOf(base);
+  assert.equal(gift(ctx, '2026-12-09'), 0); // başlamadan önce
+  assert.equal(gift(ctx, '2026-12-10'), 1);
+  // 15'inde durduruldu, 20'sinde yeniden başlatıldı → 15–19 arası yok; öncesi ve sonrası var
+  ctx = ctxOf({ ...base, pauses: [{ from: '2026-12-15', to: '2026-12-19' }] });
+  assert.deepEqual(['2026-12-12', '2026-12-15', '2026-12-19', '2026-12-20'].map((d) => gift(ctx, d)), [1, 0, 0, 1]);
+  // Hâlâ durdurulmuş (aktif değil): durdurmadan önceki günler korunur
+  ctx = ctxOf({ ...base, active: false, pauses: [{ from: '2026-12-15', to: '' }] });
+  assert.deepEqual(['2026-12-14', '2026-12-15', '2026-12-30'].map((d) => gift(ctx, d)), [1, 0, 0]);
+  // Eski kayıt: durdurulmuş ama aralık bilgisi yok → eskisi gibi hiç hesaplanmaz
+  assert.equal(gift(ctxOf({ ...base, active: false }), '2026-12-12'), 0);
+});
+
 console.log(`\n${passed} test geçti`);

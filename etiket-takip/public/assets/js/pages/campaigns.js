@@ -146,7 +146,7 @@ async function campaignForm(camp, { copy = false } = {}) {
       </fieldset>
       <fieldset class="fieldset"><legend>5 · Tarih ve durum</legend>
         <div class="form">
-          <label class="f">Başlangıç <span class="hint">Sipariş tarihine göre</span><input class="input" type="date" name="start" value="${c.start || ''}"></label>
+          <label class="f">Başlangıç <span class="hint">Sipariş tarihine göre · bundan önceki siparişler etkilenmez</span><input class="input" type="date" name="start" value="${c.start || ''}" required></label>
           <label class="f">Bitiş <span class="hint">Boş = süresiz</span><input class="input" type="date" name="end" value="${c.end || ''}"></label>
           <label class="switch full"><input type="checkbox" name="active" ${c.active ? 'checked' : ''}> Kampanya aktif</label>
         </div>
@@ -247,6 +247,7 @@ async function campaignForm(camp, { copy = false } = {}) {
     onSubmit: async () => {
       const x = { ...c, rewards: c.rewards.map((r) => ({ ...r })) };
       if (!x.name) throw new Error('Kampanya adı gerekli');
+      if (!x.start) throw new Error('Başlangıç tarihini girin: kampanya yalnızca başlangıç ile bitiş arasındaki siparişlere uygulanır');
       if (x.start && x.end && x.start > x.end) throw new Error('Bitiş tarihi başlangıçtan önce olamaz');
       if (x.condition === 'amount' && !x.minAmount) throw new Error('En az tutarı girin');
       // Eski sürümlerle uyumluluk alanları
@@ -326,7 +327,7 @@ export default async function campaignsPage(ctx) {
           <td class="small" style="max-width:360px">${describe(c)}</td>
           <td class="small"><div class="row wrap" style="gap:4px">${nc.platforms.length ? nc.platforms.map((p) => pBadge(p)) : html`<span class="badge">Tüm platformlar</span>`}</div>
             <div class="muted xs" style="margin-top:4px">${!nc.storeIds.length ? 'Tüm mağazalar' : (nc.storeMode === 'exclude' ? 'Hariç: ' : '') + state.config.stores.filter((x) => nc.storeIds.includes(x.id)).map((x) => x.name).join(', ')}</div></td>
-          <td class="small nowrap">${c.start ? trDate(c.start) : '—'}<br><span class="muted">${c.end ? trDate(c.end) : 'süresiz'}</span></td>
+          <td class="small nowrap">${c.start ? trDate(c.start) : html`<span class="badge warn" title="Başlangıç tarihi olmadığı için tüm geçmiş siparişlere uygulanıyor; düzenleyip başlangıç girin">başlangıç yok</span>`}<br><span class="muted">${c.end ? trDate(c.end) : 'süresiz'}</span>${(c.pauses || []).length ? html`<br><span class="muted xs" title="Bu günlerde uygulanmaz">durdurma: ${c.pauses.map((p) => `${trDate(p.from)}${p.to ? '–' + trDate(p.to) : ' →'}`).join(', ')}</span>` : ''}</td>
           <td><span class="badge ${s.cls}"><span class="dot"></span>${s.label}</span></td>
           <td class="num nowrap">${admin ? html`
             <button class="btn sm ghost icon" data-a="edit" data-id="${c.id}" title="Düzenle">${icon('edit')}</button>
@@ -365,7 +366,7 @@ export default async function campaignsPage(ctx) {
         if (!(await confirmDialog(`${ids.length} kampanya kalıcı olarak silinsin mi? Geçmiş raporlardaki kampanya adetleri de kaybolur. Geçmişi korumak için “Bitir” veya “Arşivle” kullanın.`, { danger: true, ok: 'Kalıcı olarak sil' }))) return false;
         await saveSection('campaigns', state.config.campaigns.filter((c) => !ids.includes(c.id)), `${ids.length} kampanya silindi`);
       } else if (a === 'pause') {
-        if (!(await confirmDialog(`${ids.length} kampanya durdurulsun mu? Durdurulan kampanya geçmiş tarihler dahil hiçbir raporda hesaplanmaz.`, { danger: true, ok: 'Durdur' }))) return false;
+        if (!(await confirmDialog(`${ids.length} kampanya bugünden itibaren durdurulsun mu? Bugün ve sonrasındaki siparişlere uygulanmaz; geçmiş siparişlerdeki hesabı korunur.`, { ok: 'Durdur' }))) return false;
         await bulkUpdate(ids, (c) => ({ ...c, active: false }), `${ids.length} kampanya durduruldu`);
       } else if (a === 'start') await bulkUpdate(ids, (c) => ({ ...c, active: true }), `${ids.length} kampanya başlatıldı`);
       else if (a === 'end') await bulkUpdate(ids, (c) => ({ ...c, end: c.start && c.start > addDays(t, -1) ? c.start : t }), `${ids.length} kampanya bitirildi`);

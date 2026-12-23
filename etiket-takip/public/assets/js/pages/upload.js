@@ -160,14 +160,24 @@ export default async function uploadPage(ctx) {
         return true;
       });
       if (!read.orders.length) throw new Error('Dosyalarda sipariş bulunamadı' + (read.log.length ? ': ' + read.log[0].msg : ''));
-      // Kayıtlarla karşılaştır (büyük yüklemeler parça parça)
+      // Kayıtlarla karşılaştır: yalnızca okuma olduğu için büyük parçalar, 3'ü aynı anda
       const results = [];
-      const CH = 1000;
-      for (let k = 0; k < read.orders.length; k += CH) {
-        $('#progText').textContent = `Kayıtlarla karşılaştırılıyor… ${Math.min(k + CH, read.orders.length)}/${read.orders.length}`;
-        const r = await api.post('import', { orders: read.orders.slice(k, k + CH), dryRun: true });
-        results.push(...r.results.map((x) => ({ ...x, i: x.i + k })));
-      }
+      const CH = 2500;
+      const starts = [];
+      for (let k = 0; k < read.orders.length; k += CH) starts.push(k);
+      let doneN = 0, nextI = 0;
+      const worker = async () => {
+        while (nextI < starts.length) {
+          const k = starts[nextI++];
+          const r = await api.post('import', { orders: read.orders.slice(k, k + CH), dryRun: true });
+          results.push(...r.results.map((x) => ({ ...x, i: x.i + k })));
+          doneN += Math.min(CH, read.orders.length - k);
+          $('#progText').textContent = `Kayıtlarla karşılaştırılıyor… ${n(doneN)}/${n(read.orders.length)}`;
+        }
+      };
+      $('#progText').textContent = `Kayıtlarla karşılaştırılıyor… 0/${n(read.orders.length)}`;
+      await Promise.all(Array.from({ length: Math.min(3, starts.length) }, worker));
+      results.sort((a, b) => a.i - b.i);
       pending = { read, results };
       statusFilter = 'all';
       renderPreview();
@@ -267,15 +277,25 @@ export default async function uploadPage(ctx) {
     busy(btn, true, 'Kaydediliyor…');
     try {
       const { read } = pending;
-      // Parça parça gönder; hepsi tek yükleme kaydında toplanır
-      const CH = 400;
+      // Parça parça gönder; hepsi tek yükleme kaydında toplanır. Parça boyu sunucunun hızına göre ayarlanır:
+      // hızlı cevap gelirse büyür (en çok 2500), yavaşlarsa küçülür (süre sınırına yaklaşmasın)
+      let CH = 800;
+      const N = read.orders.length, t0all = performance.now();
       const r = { results: [], counts: { new: 0, dup: 0, merge: 0, fix: 0, error: 0 }, batchId: null };
-      for (let k = 0; k < read.orders.length; k += CH) {
-        btn.lastChild.textContent = `Kaydediliyor… ${Math.min(k + CH, read.orders.length)}/${read.orders.length}`;
-        const part = await api.post('import', { orders: read.orders.slice(k, k + CH), files: read.files, pages: read.pages, batchId: r.batchId });
+      for (let k = 0; k < N;) {
+        const size = Math.min(CH, N - k);
+        const el = (performance.now() - t0all) / 1000;
+        const eta = k ? Math.round((el / k) * (N - k)) : 0;
+        btn.lastChild.textContent = `Kaydediliyor… ${n(k)}/${n(N)}${eta > 3 ? ` · ~${eta < 60 ? eta + ' sn' : Math.ceil(eta / 60) + ' dk'} kaldı` : ''}`;
+        const t0 = performance.now();
+        const part = await api.post('import', { orders: read.orders.slice(k, k + size), files: read.files, pages: read.pages, batchId: r.batchId });
+        const dt = performance.now() - t0;
         r.batchId = part.batchId;
         r.results.push(...part.results.map((x) => ({ ...x, i: x.i + k })));
         for (const key of Object.keys(r.counts)) r.counts[key] += part.counts[key] || 0;
+        k += size;
+        if (dt < 3000) CH = Math.min(2500, Math.round(CH * 1.6));
+        else if (dt > 6000) CH = Math.max(200, Math.round(CH / 2));
       }
       invalidateOrders();
       const dates = [...new Set(r.results.filter((x) => x.status === 'new' || x.status === 'fix').map((x) => read.orders[x.i].date))].sort();
