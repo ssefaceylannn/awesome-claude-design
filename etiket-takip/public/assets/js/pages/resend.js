@@ -7,6 +7,7 @@ import { computeOrder } from '../shared/calc.js';
 import { parseResendText, parseOrderList, detectStore, companyFor } from '../shared/resend.js';
 import { paperById, paperPicker } from '../core/paper.js';
 import { renderLabel, fitLabels, openDesigner } from '../core/labeldesign.js';
+import { refreshResendReminder, markResendDone, lastText } from '../core/reminder.js';
 
 const PREF = 'et-resend';
 const loadPref = () => { try { return JSON.parse(localStorage.getItem(PREF) || '{}'); } catch { return {}; } };
@@ -25,6 +26,7 @@ export default async function resendPage(ctx) {
 
   ctx.setSub('Barkodlu gönderim etiketi — isteğe bağlı olarak üretim listesine eklenir');
   mount(ctx.el, html`<div class="stack">
+    <div id="rmBar"></div>
     <div class="card"><div class="card-h"><h2>Siparişleri yapıştır</h2><span class="sub">Trendyol satıcı panelindeki sipariş listesini (bir veya birden çok sipariş) kopyalayın</span></div>
       <div class="card-b stack">
         <textarea class="input" id="txt" rows="8" placeholder="#11613864400&#10;Sipariş Tarihi: …&#10;Ad Soyad&#10;2&#10;Ürün adı-image&#10;…&#10;7340037450818569"></textarea>
@@ -172,6 +174,7 @@ export default async function resendPage(ctx) {
         const r = await api.post('import', { orders: list, files: ['Yeniden gönderim etiketi'], pages: 0 });
         invalidateOrders();
         toast(`Üretim listesine eklendi: ${n(r.counts.new)} yeni${r.counts.dup ? ` · ${n(r.counts.dup)} zaten kayıtlıydı` : ''}`, 'ok');
+        refreshResendReminder().then(drawRm);
         loadList();
       } catch (err) { busy(btn, false); return toast(err.message, 'err'); }
       busy(btn, false);
@@ -181,7 +184,19 @@ export default async function resendPage(ctx) {
     fitLabels(box); // sığmayan ürün listesi/isim kendi alanına sığacak kadar küçülür
     window.addEventListener('afterprint', () => { box.innerHTML = ''; }, { once: true });
     window.print();
+    // Etiket yazdırıldı = yeniden gönderimler yapıldı → hatırlatma 2 gün sonraya
+    markResendDone({ silent: true }).then(drawRm).catch(() => {});
   });
+
+  // Hatırlatma durumu: son kontrol + "kontrol ettim, yeniden gönderim yok"
+  function drawRm(s) {
+    const box = ctx.el.querySelector('#rmBar');
+    if (!box || !s) return;
+    mount(box, html`<div class="callout ${s.due ? 'warn' : 'info'}" style="margin:0">${icon(s.due ? 'alert' : 'history')}<div class="c"><b>${s.due ? 'Yeniden gönderim kontrol zamanı' : 'Yeniden gönderimler kontrol edildi'}</b>Son kontrol: ${lastText(s)} · 2 günde bir hatırlatılır.
+      <div style="margin-top:6px"><button class="btn sm" id="rmDone">${icon('check')}Bugün kontrol ettim${s.due ? ', yeniden gönderim yok' : ''}</button></div></div></div>`);
+    box.querySelector('#rmDone').addEventListener('click', async () => { try { drawRm(await markResendDone()); } catch (err) { toast(err.message, 'err'); } });
+  }
+  refreshResendReminder().then(drawRm);
 
   async function loadList() {
     try {

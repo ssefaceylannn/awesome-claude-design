@@ -5,6 +5,7 @@ import { aggregate, productionRows, brandResolved } from '../shared/calc.js';
 import { rangePicker, barChart } from '../core/widgets.js';
 import { campaignStatus } from './campaigns.js';
 import { isArchiveOnly } from '../shared/matcher.js';
+import { refreshResendReminder, lastText } from '../core/reminder.js';
 
 export default async function dashboardPage(ctx) {
   let day = getRange().to;
@@ -22,7 +23,9 @@ export default async function dashboardPage(ctx) {
 
   let batches = [];
   let names = {};
+  let rs = null;
   const extras = Promise.all([
+    refreshResendReminder().then((s) => { rs = s; }).catch(() => {}),
     api.get('batches?limit=6').then((r) => { batches = r.batches; }).catch(() => {}),
     api.get('labelnames').then((r) => { names = r.names; }).catch(() => {}),
   ]);
@@ -70,6 +73,7 @@ export default async function dashboardPage(ctx) {
           <div class="legend"><span><i style="background:var(--brand)"></i>Etiket</span><span><i style="background:color-mix(in srgb,var(--brand) 40%,var(--surface))"></i>Kampanya</span></div></div>
           <div class="card-b" id="chart"></div></div>
         <div class="card"><div class="card-h"><h2>Dikkat gerektirenler</h2></div><div class="card-b stack" style="gap:10px">
+          ${rs && rs.due ? html`<a class="callout warn" href="#/resend" style="text-decoration:none">${icon('refresh')}<div class="c"><b>Yeniden gönderimleri kontrol et</b><span class="small">Son kontrol: ${lastText(rs)} · 2 günde bir</span></div></a>` : ''}
           ${unmatchedNames ? html`<a class="callout warn" href="#/matching" style="text-decoration:none">${icon('link')}<div class="c"><b>${unmatchedNames} ürün adı eşleşmedi</b><span class="small">Üretim listesine girmiyor — eşleştirin</span></div></a>` : html`<div class="callout ok">${icon('check')}<div class="c"><b>Tüm ürün adları eşleşiyor</b></div></div>`}
           ${unknownSenders ? html`<a class="callout warn" href="#/stores" style="text-decoration:none">${icon('store')}<div class="c"><b>${unknownSenders} tanımsız gönderici</b><span class="small">Son 14 günde mağazaya bağlanmamış etiketler</span></div></a>` : ''}
           ${!state.config.products.length ? html`<a class="callout info" href="#/products" style="text-decoration:none">${icon('box')}<div class="c"><b>Ürün kataloğu boş</b><span class="small">Ürünleri üretim sırasıyla ekleyin</span></div></a>` : ''}

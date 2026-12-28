@@ -36,6 +36,7 @@ class HttpError extends Error {
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
 
+const RESEND_EVERY_DAYS = 2; // yeniden gönderim hatırlatma aralığı (gün)
 const todayTR = () => new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10); // Türkiye UTC+3
 const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const nowIso = () => new Date().toISOString();
@@ -584,6 +585,11 @@ async function importOrders(req, user) {
     }, {});
   }
 
+  // Yeniden gönderim etiketi kaydedildi → hatırlatma sayacı sıfırlanır
+  if (results.some((r) => r.status === 'new' && orders[r.i].source === 'resend')) {
+    await setJSON('meta/resend-reminder', { lastDone: nowIso(), by: user.u, how: 'etiket' }).catch(() => {});
+  }
+
   // 4) Yükleme kaydı + işlem geçmişi
   const counts = {
     new: results.filter((r) => r.status === 'new').length,
@@ -888,6 +894,15 @@ export default async (req) => {
       return json({ config: { ...DEFAULT_CONFIG(), ...cfg } });
     }
 
+    // Yeniden gönderim hatırlatması: son kontrolden 2 gün geçince uyarı (herkes için ortak kayıt)
+    if (path === 'resend/reminder' && m === 'GET') return json({ every: RESEND_EVERY_DAYS, ...(await getJSON('meta/resend-reminder', {})) });
+    if (path === 'resend/done' && m === 'POST') {
+      need(user, 'admin', 'personel');
+      const rec = { lastDone: nowIso(), by: user.u, how: 'kontrol' };
+      await setJSON('meta/resend-reminder', rec);
+      await audit(user, 'yeniden gönderim kontrol edildi', '');
+      return json({ every: RESEND_EVERY_DAYS, ...rec });
+    }
     if (path === 'labelnames' && m === 'GET') return json({ names: await getJSON('labelnames', {}) });
     if (path === 'import' && m === 'POST') return await importOrders(req, user);
     if (path === 'orders' && m === 'GET') return await getOrders(url);

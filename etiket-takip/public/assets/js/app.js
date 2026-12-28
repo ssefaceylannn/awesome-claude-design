@@ -4,6 +4,7 @@ import { api, boot, state, can } from './core/api.js';
 import { isArchiveOnly } from './shared/matcher.js';
 import { brandResolved } from './shared/calc.js';
 import { mountProductSearch } from './core/search.js';
+import { startResendReminder } from './core/reminder.js';
 
 // Sürüm (index.html'de app.js?v=… ; Netlify derlemesi commit kimliğiyle doldurur): sayfa modülleri de aynı sürümle
 // istenir, böylece yayından sonra tarayıcı önbelleğindeki eski sayfa kodu kullanılmaz.
@@ -79,7 +80,7 @@ function sidebar() {
 export function setBadge(id, n) {
   const el = document.querySelector(`[data-count="${id}"]`);
   if (!el) return;
-  el.textContent = n > 99 ? '99+' : n;
+  el.textContent = typeof n === 'string' ? n : n > 99 ? '99+' : n;
   el.classList.toggle('hidden', !n);
 }
 
@@ -166,4 +167,6 @@ export const refreshBadges = unmatchedBadge;
   });
   route();
   unmatchedBadge();
+  // Yeniden gönderim hatırlatması (2 günde bir; sağ altta kart + menüde rozet)
+  startResendReminder({ go: (id) => navigate(id), badge: (v) => setBadge('resend', v) });
 })();
