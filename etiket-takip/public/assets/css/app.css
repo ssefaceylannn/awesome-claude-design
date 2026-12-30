@@ -780,10 +780,6 @@ html.camx-open, html.camx-open body { overflow: hidden; }
 /* Depo / envanter */
 .t.sheetlike th { vertical-align: bottom; font-size: .78rem; }
 .t.sheetlike td { border-right: 1px solid var(--border); }
-.t.entry td { padding: 4px 6px; }
-.t.entry .input.sm { min-height: 32px; }
-.t.entry tr.bad td { background: color-mix(in srgb, var(--danger) 12%, transparent); }
-.t.entry tr.editing td { background: color-mix(in srgb, var(--warn, #d97706) 10%, transparent); }
 .perm-grid select.input { min-width: 118px; }
 .perm-grid select[data-lv="none"] { color: var(--danger); }
 .perm-grid select[data-lv="edit"] { color: var(--ok); font-weight: 600; }

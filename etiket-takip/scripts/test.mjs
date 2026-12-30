@@ -669,7 +669,7 @@ await test('Kampanya yalnızca kendi tarihlerinde: başlangıç öncesi yok, dur
 });
 
 await test('Depo/envanter tablosu: başlıklar tanınır, giriş/çıkış sayfa adından, TR sayı ve tarih, özetler', async () => {
-  const { parseTab, num, ymdOf, summarize, bySource, siteMoves, parseSheetTabs } = await import('../public/assets/js/shared/inventory.js');
+  const { parseTab, num, ymdOf, summarize, bySource, parseSheetTabs, cellValue } = await import('../public/assets/js/shared/inventory.js');
   const { parseCsv } = await import('../public/assets/js/shared/csv.js');
   assert.deepEqual(['1.234', '1.234,5', '1234.5', '12 adet', '-3', '', 'x', '1,250'].map(num), [1234, 1234.5, 1234.5, 12, -3, null, null, 1250]);
   assert.deepEqual(['03.12.2026', '3/12/2026', '2026-12-03', 'Date(2026,11,3)', '31.02.2026', '12/25/2026'].map(ymdOf), ['2026-12-03', '2026-12-03', '2026-12-03', '2026-12-03', '', '2026-12-25']);
@@ -689,13 +689,21 @@ await test('Depo/envanter tablosu: başlıklar tanınır, giriş/çıkış sayfa
   const b = parseTab('KALAN', [['SKU', 'GİRİŞ', 'ÇIKIŞ', 'KALAN'], ['A-1', '10', '4', '6']]);
   assert.equal(b.kind, 'balance');
   assert.equal(b.balances[0].balance, 6);
-  // Site kaydı + özet: sayım düzeltme eksi ise çıkış sayılır
-  const site = siteMoves([{ id: 'm1', type: 'adjust', qty: -20, date: '2026-12-06', sku: 'A-1' }, { id: 'm2', type: 'in', qty: 5, date: '2026-12-07', sku: 'a-1', party: 'Firma X' }]);
-  const all = [...g.moves, ...c.moves, ...site];
+  // Özet: SKU büyük/küçük harf farkı aynı ürün
+  const all = [...g.moves, ...c.moves, ...parseTab('Giriş', [['Tarih', 'SKU', 'Adet', 'Nereden'], ['07.12.2026', 'a-1', 5, 'Firma X']]).moves];
   const s = summarize(all);
-  assert.equal(s.length, 1); // SKU büyük/küçük harf farkı aynı ürün
-  assert.deepEqual([s[0].in, s[0].out, s[0].lastIn, s[0].lastOut], [2005, 320, '2026-12-07', '2026-12-06']);
+  assert.equal(s.length, 1);
+  assert.deepEqual([s[0].in, s[0].out, s[0].lastIn, s[0].lastOut], [2005, 300, '2026-12-07', '2026-12-05']);
   assert.deepEqual(bySource(all).map((x) => [x.name, x.qty]), [['Firma X', 1505], ['Firma Y', 500]]);
+  // Excel hücreleri: sayı sayı kalır (1.234 ondalık binlik sanılmaz), tarih gün.ay.yıl, formül sonucu, zengin metin
+  assert.deepEqual([1.234, new Date(Date.UTC(2026, 11, 3)), { formula: 'A1', result: 7 }, { richText: [{ text: 'Ör' }, { text: 'nek' }] }, null].map(cellValue), [1.234, '03.12.2026', 7, 'Örnek', '']);
+  const x = parseTab('GİRİŞ', [['Tarih', 'SKU', 'Miktar'], ['03.12.2026', 'Z', 1.5], ['04.12.2026', 'Z', 1234]]);
+  assert.deepEqual(x.moves.map((m) => m.in), [1.5, 1234]);
+  // Yönü belli olmayan Tarih + Miktar sayfası hareket sayılmaz (stok listesi)
+  const y = parseTab('GÜNLÜK VERİ', [['Tarih', 'SKU', 'Ürün', 'Toplam'], ['03.12.2026', 'Z', 'Örnek', 40]]);
+  assert.equal(y.kind, 'balance');
+  assert.equal(y.moves.length, 0);
+  assert.equal(y.balances[0].balance, 40);
   assert.deepEqual(parseSheetTabs('items.push({name: "GİRİŞ", pageUrl: "x\\x26gid\\x3d0", gid: "0",initialSheet: true});items.push({name: "Stok \\/ Kalan", pageUrl: "y", gid: "42"});'), [{ name: 'GİRİŞ', gid: '0' }, { name: 'Stok / Kalan', gid: '42' }]);
 });
 

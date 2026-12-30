@@ -345,8 +345,8 @@ const WRITE_PAGES = [
   [/^(order|orders\/delete)$/, ['orders', 'resend', 'calendar']],
   [/^(batches\/delete|batch|dispatch)$/, ['upload']],
   [/^resend\/done$/, ['resend']],
-  [/^inv\/depo/, ['depo']],
-  [/^inv\/envanter/, ['envanter']],
+  [/^inv\/depo\/config$/, ['depo']],
+  [/^inv\/envanter\/config$/, ['envanter']],
 ];
 const READ_PAGES = [
   [/^stock/, ['stock']],
@@ -731,20 +731,21 @@ async function fetchSheetCsv(ref) {
 }
 
 // ------------------------------------------------------------------ depo / ürün envanter (Google tabloları, yalnızca okuma)
-// depo: kendi tablosu (varsayılan aşağıdaki); envanter: Sipariş Stok Kontrol'ün tablosu. Tablolara hiçbir şey yazılmaz.
-// Elle girilen giriş/çıkış kayıtları sitede tutulur (invmoves/<tür>) ve raporlarda tablo hareketleriyle birlikte gösterilir.
+// depo: kendi tablosu (varsayılan aşağıdaki); envanter: Sipariş Stok Kontrol'ün tablosu. Tablolara hiçbir şey yazılmaz;
+// tablo linkten Excel (.xlsx) olarak indirilir ve tüm sekmeleri tarayıcıda okunur (yedek: sekme başına CSV).
 const INV_KINDS = ['depo', 'envanter'];
 // Varsayılan: tablodaki tüm sayfalar okunur; sayfa listesi alınamazsa linkteki sayfa (gid) okunur
 const DEFAULT_DEPO = { id: '1Huda8pa_z9zwuN0ivqb5-5GNSUHn4BJQQ1Vx5lTX-Cs', tabs: [], fallback: [{ name: '', gid: '1425862697' }] };
-const MAX_INV_MOVES = 30000;
 async function invConfig(kind) {
   const saved = await getJSON(`inv/cfg/${kind}`);
   if (kind === 'depo') {
     const c = { ...DEFAULT_DEPO, ...(saved || {}) };
-    return { ...c, fallback: c.id === DEFAULT_DEPO.id ? DEFAULT_DEPO.fallback : [] };
+    return { ...c, fallback: c.fallback && c.fallback.length ? c.fallback : c.id === DEFAULT_DEPO.id ? DEFAULT_DEPO.fallback : [{ name: '', gid: '0' }] };
   }
+  // Kendi bağlantısı kaydedilmemişse Sipariş Stok Kontrol'ün tablosu kullanılır
   const st = (await getConfig()).settings.stockSheet;
-  return { id: st && st.id ? st.id : '', tabs: [], ...(saved || {}), ...(st && st.id ? { id: st.id } : {}) };
+  const own = saved && saved.id;
+  return { tabs: [], ...(saved || {}), id: own || (st && st.id) || '', shared: !own, fallback: [...(own ? [] : [{ name: (st && st.tab) || 'KALAN', gid: null }]), ...((saved && saved.fallback) || [{ name: '', gid: '0' }])] };
 }
 const gidOk = (g) => /^\d{1,12}$/.test(String(g));
 async function invFetchTab(id, tab) {
@@ -758,6 +759,17 @@ async function invFetchTab(id, tab) {
   if (csv.length > 4_500_000) throw new HttpError(502, `“${tab.name || tab.gid}” sayfası çok büyük (4,5 MB üstü)`);
   return csv;
 }
+/** Tablonun tamamı .xlsx (yalnızca okuma; "Bağlantıya sahip olan herkes görüntüleyebilir" gerekir) */
+async function invFetchXlsx(id) {
+  let r;
+  try { r = await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`, { redirect: 'follow', signal: AbortSignal.timeout(25000) }); } catch { throw new HttpError(502, 'Google E-Tablolar’a ulaşılamadı, biraz sonra tekrar deneyin'); }
+  const type = r.headers.get('content-type') || '';
+  if (!r.ok || /text\/html/i.test(type)) throw new HttpError(502, 'Tablo indirilemedi: tablonun “Bağlantıya sahip olan herkes görüntüleyebilir” olarak paylaşıldığından emin olun');
+  const buf = new Uint8Array(await r.arrayBuffer());
+  if (buf.length > 5_500_000) throw new HttpError(502, 'Tablo çok büyük (5,5 MB üstü); sekme sekme okunacak');
+  if (buf[0] !== 0x50 || buf[1] !== 0x4b) throw new HttpError(502, 'Tablodan beklenmeyen cevap geldi (paylaşım ayarını kontrol edin)');
+  return buf;
+}
 async function invListTabs(id) {
   try {
     const r = await fetch(`https://docs.google.com/spreadsheets/d/${id}/htmlview`, { redirect: 'follow', signal: AbortSignal.timeout(15000) });
@@ -765,23 +777,10 @@ async function invListTabs(id) {
     return parseSheetTabs(await r.text()).slice(0, 60);
   } catch { return []; }
 }
-function cleanMove(b, user) {
-  const type = ['in', 'out', 'adjust'].includes(b.type) ? b.type : null;
-  if (!type) throw new HttpError(400, 'İşlem türü giriş, çıkış ya da sayım düzeltme olmalı');
-  const date = ymdOf(b.date);
-  if (!date) throw new HttpError(400, 'Geçerli bir tarih girin');
-  const qty = Number(b.qty);
-  if (!Number.isFinite(qty) || qty === 0 || Math.abs(qty) > 1e9) throw new HttpError(400, 'Miktar sıfırdan farklı bir sayı olmalı');
-  if (type !== 'adjust' && qty < 0) throw new HttpError(400, 'Giriş/çıkış miktarı pozitif olmalı');
-  const sku = str(b.sku, 60), name = str(b.name, 160);
-  if (!sku && !name) throw new HttpError(400, 'Ürün (SKU ya da ad) gerekli');
-  return { type, date, qty: Math.round(qty * 1000) / 1000, sku, name, brand: str(b.brand, 60), category: str(b.category, 60), party: str(b.party, 120), doc: str(b.doc, 80), note: str(b.note, 500), by: user.u };
-}
 async function invRoute(path, m, url, req, user) {
   const [, kind, ...rest] = path.split('/');
   if (!INV_KINDS.includes(kind)) throw new HttpError(404, 'Bilinmeyen envanter');
   const sub = rest.join('/');
-  const isEditor = () => need(user, 'admin', 'personel'); // giriş/çıkış kaydı
   const isConfigEditor = () => need(user, 'admin'); // tablo ayarı
   if (sub === 'config' && m === 'GET') {
     const cfg = await invConfig(kind);
@@ -793,13 +792,15 @@ async function invRoute(path, m, url, req, user) {
     const b = await body(req);
     const cur = await invConfig(kind);
     const next = { ...cur };
-    if (kind === 'depo' && b.id != null) {
+    if (b.id != null && String(b.id).trim()) {
       const ref = sheetRef({ id: b.id });
       if (!ref) throw new HttpError(400, 'Tablo bağlantısı geçersiz');
       next.id = ref.id;
+      const g = String(b.id).match(/[#&?]gid=(\d{1,12})/);
+      next.fallback = [{ name: '', gid: g ? g[1] : '0' }];
     }
     if (Array.isArray(b.tabs)) next.tabs = b.tabs.slice(0, 30).map((t) => ({ name: str(t && t.name, 100), gid: t && gidOk(t.gid) ? String(t.gid) : null })).filter((t) => t.name || t.gid);
-    await setJSON(`inv/cfg/${kind}`, kind === 'depo' ? { id: next.id, tabs: next.tabs } : { tabs: next.tabs });
+    await setJSON(`inv/cfg/${kind}`, { id: next.id, tabs: next.tabs, fallback: next.fallback });
     await audit(user, `${kind === 'depo' ? 'depo' : 'envanter'} tablo ayarı`, next.tabs.map((t) => t.name || 'gid ' + t.gid).join(', '));
     return json({ ok: true, ...next });
   }
@@ -811,42 +812,11 @@ async function invRoute(path, m, url, req, user) {
     if (!tab.gid && !tab.name) throw new HttpError(400, 'Sayfa seçin');
     return json({ csv: await invFetchTab(cfg.id, tab), fetchedAt: nowIso() });
   }
-  if (sub === 'moves' && m === 'GET') return json({ moves: await getJSON(`invmoves/${kind}`, []) });
-  if (sub === 'moves' && m === 'POST') {
-    isEditor();
-    const b = await body(req);
-    const list = (Array.isArray(b.moves) ? b.moves : [b.move]).filter(Boolean).slice(0, 500);
-    if (!list.length) throw new HttpError(400, 'Kayıt yok');
-    const clean = list.map((x) => ({ ...cleanMove(x, user), id: x.id && id(x.id) ? x.id : null }));
-    const at = nowIso();
-    let added = 0, edited = 0;
-    const saved = await update(`invmoves/${kind}`, (cur) => {
-      added = 0; edited = 0; // yeniden denemede baştan say
-      const arr = Array.isArray(cur) ? cur.slice() : [];
-      for (const c of clean) {
-        const i = c.id ? arr.findIndex((x) => x.id === c.id) : -1;
-        if (i >= 0) { arr[i] = { ...arr[i], ...c, id: arr[i].id, by: arr[i].by, at: arr[i].at, editedBy: user.u, editedAt: at }; edited++; }
-        else { arr.push({ ...c, id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), at }); added++; }
-      }
-      if (arr.length > MAX_INV_MOVES) throw new HttpError(400, `En fazla ${MAX_INV_MOVES} kayıt saklanabilir`);
-      return arr;
-    }, []);
-    await audit(user, `${kind} giriş/çıkış kaydı`, `${added ? added + ' eklendi' : ''}${added && edited ? ', ' : ''}${edited ? edited + ' düzeltildi' : ''}: ${clean.slice(0, 5).map((c) => `${c.name || c.sku} ${c.type === 'out' ? '-' : c.type === 'in' ? '+' : '±'}${c.qty}`).join(', ')}${clean.length > 5 ? ' …' : ''}`);
-    return json({ ok: true, added, edited, moves: saved });
-  }
-  if (sub === 'moves' && m === 'DELETE') {
-    isEditor();
-    const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => id(x)).slice(0, 500);
-    if (!ids.length) throw new HttpError(400, 'Kayıt seçin');
-    const set = new Set(ids);
-    let removed = [];
-    const saved = await update(`invmoves/${kind}`, (cur) => {
-      const arr = Array.isArray(cur) ? cur : [];
-      removed = arr.filter((x) => set.has(x.id));
-      return arr.filter((x) => !set.has(x.id));
-    }, []);
-    await audit(user, `${kind} giriş/çıkış kaydı silindi`, removed.slice(0, 5).map((c) => `${c.date} ${c.name || c.sku} ${c.qty}`).join(', ') + (removed.length > 5 ? ' …' : ''));
-    return json({ ok: true, removed: removed.length, moves: saved });
+  if (sub === 'xlsx' && m === 'GET') {
+    const cfg = await invConfig(kind);
+    if (!cfg.id) throw new HttpError(400, kind === 'envanter' ? 'Önce Sipariş Stok Kontrol sayfasında tablo bağlantısını kaydedin' : 'Tablo bağlantısı yok');
+    const buf = await invFetchXlsx(cfg.id);
+    return new Response(buf, { status: 200, headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'cache-control': 'no-store' } });
   }
   throw new HttpError(404, 'Bulunamadı');
 }

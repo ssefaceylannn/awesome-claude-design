@@ -107,18 +107,22 @@ export function findHeader(rows) {
  *  - balances: tarih olmadan ürün başına kalan { tab, row, sku, name, brand, category, in, out, balance }
  */
 export function parseTab(tab, rows) {
-  rows = (rows || []).map((r) => (Array.isArray(r) ? r.map((c) => (c == null ? '' : String(c))) : []));
+  // Excel'den gelen sayılar sayı olarak kalır (1.234 ondalığı binlik sanılmasın); diğer her şey metin
+  rows = (rows || []).map((r) => (Array.isArray(r) ? r.map((c) => (c == null ? '' : typeof c === 'number' ? c : String(c))) : []));
   const h = findHeader(rows);
   const res = { tab, header: h >= 0 ? rows[h] : [], cols: {}, kind: 'table', moves: [], balances: [], rows, headerRow: h };
   if (h < 0) return res;
   rows[h].forEach((c, i) => { const f = fieldOf(c); if (f && res.cols[f] == null) res.cols[f] = i; });
   const C = res.cols;
   const dir = tabDirection(tab);
-  const hasQty = C.in != null || C.out != null || C.qty != null;
+  // Hareket sayfası: tarih + (giriş/çıkış sütunu) ya da (miktar + yön: işlem sütunu veya sayfa adında giriş/çıkış).
+  // Yönü belli olmayan "Tarih + Miktar" sayfaları giriş sayılmaz; stok listesi olarak okunur.
+  const hasQty = C.in != null || C.out != null || (C.qty != null && (C.type != null || !!dir));
   const isMoves = C.date != null && hasQty;
   const isBalance = !isMoves && (C.sku != null || C.name != null) && (C.balance != null || C.in != null || C.out != null || C.qty != null);
   res.kind = isMoves ? 'moves' : isBalance ? 'balance' : 'table';
   const get = (r, f) => (C[f] == null ? '' : String(r[C[f]] ?? '').trim());
+  const val = (r, f) => (C[f] == null ? '' : typeof r[C[f]] === 'number' ? r[C[f]] : get(r, f));
   for (let i = h + 1; i < rows.length; i++) {
     const r = rows[i];
     if (!r.some((c) => String(c).trim())) continue;
@@ -127,34 +131,23 @@ export function parseTab(tab, rows) {
     if (/^(toplam|genel toplam|total)$/i.test(fold(base.name || base.sku))) continue;
     if (isMoves) {
       const date = ymdOf(get(r, 'date'));
-      let inQ = num(get(r, 'in')), outQ = num(get(r, 'out'));
-      const q = num(get(r, 'qty'));
+      let inQ = num(val(r, 'in')), outQ = num(val(r, 'out'));
+      const q = num(val(r, 'qty'));
       const type = get(r, 'type');
       if (inQ == null && outQ == null && q != null) {
         const d = typeDirection(type) || dir || (q < 0 ? 'out' : 'in');
         if (d === 'out') outQ = Math.abs(q); else inQ = Math.abs(q);
       }
       if (!inQ && !outQ) continue;
-      res.moves.push({ ...base, date, in: inQ || 0, out: outQ || 0, type, from: get(r, 'from'), to: get(r, 'to'), doc: get(r, 'doc'), who: get(r, 'who'), unit: get(r, 'unit'), note: get(r, 'note'), src: 'sheet' });
+      res.moves.push({ ...base, date, in: inQ || 0, out: outQ || 0, type, from: get(r, 'from'), to: get(r, 'to'), doc: get(r, 'doc'), who: get(r, 'who'), unit: get(r, 'unit'), note: get(r, 'note') });
     } else if (isBalance) {
-      const bal = num(get(r, 'balance'));
-      const inQ = num(get(r, 'in')), outQ = num(get(r, 'out'));
-      const q = num(get(r, 'qty'));
+      const bal = num(val(r, 'balance'));
+      const inQ = num(val(r, 'in')), outQ = num(val(r, 'out'));
+      const q = num(val(r, 'qty'));
       res.balances.push({ ...base, in: inQ, out: outQ, balance: bal != null ? bal : inQ != null || outQ != null ? (inQ || 0) - (outQ || 0) : q });
     }
   }
   return res;
-}
-
-/** Site kayıtlarını (elle giriş/çıkış) hareket biçimine çevir */
-export function siteMoves(list) {
-  return (list || []).map((m) => ({
-    tab: 'Site kaydı', row: 0, id: m.id, date: m.date, sku: m.sku || '', name: m.name || '', brand: m.brand || '', category: m.category || '',
-    in: m.type === 'in' ? m.qty : m.type === 'adjust' && m.qty > 0 ? m.qty : 0,
-    out: m.type === 'out' ? m.qty : m.type === 'adjust' && m.qty < 0 ? -m.qty : 0,
-    type: m.type === 'in' ? 'Giriş' : m.type === 'out' ? 'Çıkış' : 'Sayım düzeltme',
-    from: m.type === 'out' ? '' : m.party || '', to: m.type === 'out' ? m.party || '' : '', doc: m.doc || '', who: m.by || '', unit: '', note: m.note || '', src: 'site', at: m.at,
-  }));
 }
 
 /** Ürün anahtarı: SKU varsa SKU, yoksa ad */
@@ -229,4 +222,24 @@ export function parseSheetTabs(htmlText) {
     while ((m = re2.exec(htmlText))) if (!seen.has(m[1])) { seen.add(m[1]); out.push({ name: m[2].trim(), gid: m[1] }); }
   }
   return out;
+}
+
+/** ExcelJS hücre değeri → metin ya da sayı (tarih gün.ay.yıl, formül sonucu, zengin metin) */
+export function cellValue(v) {
+  if (v == null) return '';
+  if (typeof v === 'number') return Number.isFinite(v) ? v : '';
+  if (typeof v === 'boolean') return v ? 'DOĞRU' : 'YANLIŞ';
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return '';
+    const p = (x) => String(x).padStart(2, '0');
+    return `${p(v.getUTCDate())}.${p(v.getUTCMonth() + 1)}.${v.getUTCFullYear()}`;
+  }
+  if (typeof v === 'object') {
+    if ('result' in v) return cellValue(v.result);
+    if (Array.isArray(v.richText)) return v.richText.map((t) => t.text).join('');
+    if ('text' in v) return String(v.text ?? '');
+    if ('sharedFormula' in v || 'formula' in v) return '';
+    return '';
+  }
+  return String(v);
 }

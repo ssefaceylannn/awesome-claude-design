@@ -1,33 +1,31 @@
-// Depo Stok Kontrol / Ürün Envanter Kontrol: Google tablosundaki hareketleri (yalnızca okuyarak) ve sitede elle girilen
-// giriş/çıkış kayıtlarını birlikte raporlar. Tabloya hiçbir şey yazılmaz.
-import { html, mount, icon, n, toast, busy, trDate, trDateTime, personName, confirmDialog, emptyState, addDays, today, modal, collator } from './ui.js';
+// Depo Stok Kontrol / Ürün Envanter Kontrol: Google tablosunu linkten (yalnızca okuyarak) raporlar.
+// Tablo Excel (.xlsx) olarak indirilip tüm sekmeleri okunur; olmazsa sekme sekme CSV. Tabloya hiçbir şey yazılmaz.
+import { html, mount, icon, n, toast, trDate, trDateTime, emptyState, addDays, today, modal, collator } from './ui.js';
 import { api, state, can } from './api.js';
+import { lib as excelLib } from './excel.js';
 import { parseCsv } from '../shared/csv.js';
-import { parseTab, siteMoves, summarize, bySource, byPeriod, itemKey, FIELD_LABEL, ymdOf, num } from '../shared/inventory.js';
+import { parseTab, summarize, byPeriod, itemKey, FIELD_LABEL, cellValue } from '../shared/inventory.js';
 import { fold } from '../shared/text.js';
 
 const TITLES = { depo: 'Depo Stok Kontrol', envanter: 'Ürün Envanter Kontrol' };
 const VIEWS = [
-  ['moves', 'Hareketler', 'history'], ['items', 'Ürün özeti', 'box'], ['sources', 'Nereden geldi', 'store'], ['time', 'Zaman', 'calendar'],
-  ['stock', 'Stok durumu', 'archive'], ['raw', 'Tablo görünümü', 'sheet'], ['entry', 'Giriş / Çıkış kaydı', 'plus'],
+  ['moves', 'Hareketler', 'history'], ['stock', 'Stok', 'archive'], ['items', 'Ürün özeti', 'box'], ['sources', 'Firmalar', 'store'],
+  ['time', 'Zaman', 'calendar'], ['raw', 'Tablo görünümü', 'sheet'],
 ];
 const PAGE_SIZE = 200;
-const TYPE_LABEL = { in: 'Giriş', out: 'Çıkış', adjust: 'Sayım düzeltme' };
 
 export function inventoryPage(kind) {
   return async function page(ctx) {
-    const editor = can('personel');
     const cfgEditor = can('admin');
-    let cfg = null, tabs = [], site = [], loadErr = [], loadedAt = null;
+    let cfg = null, tabs = [], loadErr = [], loadedAt = null, method = '', sheetNames = [], hiddenCount = 0;
     let view = ctx.params.view || 'moves';
-    const f = { q: ctx.params.q || '', from: ctx.params.from || '', to: ctx.params.to || '', type: '', brand: ctx.params.brand || '', category: ctx.params.category || '', source: '', tab: '', origin: '' };
+    const f = { q: ctx.params.q || '', from: ctx.params.from || '', to: ctx.params.to || '', type: '', brand: ctx.params.brand || '', category: ctx.params.category || '', source: '', tab: '' };
     let sort = { key: 'date', dir: -1 }, shown = PAGE_SIZE, timeUnit = 'month', rawTab = 0, rawQ = '';
-    let grid = [blankRow()];
 
-    ctx.setSub(kind === 'depo' ? 'Depo tablosundaki giriş/çıkışlar, nereden ve ne zaman geldiği · tabloya yazılmaz' : 'Sipariş Stok Kontrol tablosundaki ürün girişleri/çıkışları · tabloya yazılmaz');
+    ctx.setSub(kind === 'depo' ? 'Depo tablosundaki giriş/çıkışlar ve anlık stok · tablo yalnızca okunur' : 'Envanter tablosundaki ürün girişleri/çıkışları ve anlık stok · tablo yalnızca okunur');
     mount(ctx.actions, html`<button class="btn sm" id="ivRefresh">${icon('refresh')}Yenile</button><button class="btn sm" id="ivExcel">${icon('download')}Excel</button>${cfgEditor ? html`<button class="btn sm ghost" id="ivCfg">${icon('settings')}Tablo ayarı</button>` : ''}`);
     mount(ctx.el, html`<div class="stack"><div id="ivHead"></div><div id="ivFilters"></div><div id="ivKpis"></div>
-      <div class="card"><div class="tabs" id="ivTabs">${VIEWS.filter(([v]) => v !== 'entry' || editor).map(([v, l, ic]) => html`<button data-v="${v}">${icon(ic)} ${l}</button>`)}</div><div id="ivBody"></div></div></div>`);
+      <div class="card"><div class="tabs" id="ivTabs">${VIEWS.map(([v, l, ic]) => html`<button data-v="${v}">${icon(ic)} ${l}</button>`)}</div><div id="ivBody"></div></div></div>`);
     const $ = (s) => ctx.el.querySelector(s);
     // Her çizimde kabı yenile: önceki çizimin olay dinleyicileri birikmesin
     const fresh = (sel) => { const old = $(sel); const el = old.cloneNode(false); old.replaceWith(el); return el; };
@@ -46,14 +44,33 @@ export function inventoryPage(kind) {
     };
     const tabLabel = (t) => t.name || (cfg && cfg.found || []).find((x) => x.gid === t.gid)?.name || `Sayfa (gid ${t.gid})`;
 
-    async function load(force) {
-      mount($('#ivHead'), html`<div class="loading"><div class="spin"></div><span>Tablo okunuyor…</span></div>`);
-      try {
-        [cfg, site] = await Promise.all([api.get(`inv/${kind}/config`), api.get(`inv/${kind}/moves`).then((r) => r.moves)]);
-      } catch (e) { return mount($('#ivHead'), html`<div class="callout err">${icon('alert')}<div class="c"><b>Okunamadı</b>${e.message}</div></div>`); }
-      const list = (cfg.tabs && cfg.tabs.length ? cfg.tabs : cfg.found && cfg.found.length ? cfg.found.slice(0, 15) : cfg.fallback || []).map((t) => ({ ...t, name: tabLabel(t) }));
-      loadErr = [];
+    const finish = (p) => { p.moves = p.moves.map(enrich); p.balances = p.balances.map(enrich); return p; };
+    /** 1) Tablonun tamamı .xlsx → tüm sekmeler (adlarıyla) */
+    async function loadXlsx() {
+      const r = await fetch(`/api/inv/${kind}/xlsx`, { credentials: 'same-origin' });
+      if (r.status === 401) { location.href = '/login.html'; throw new Error('Oturum süresi doldu'); }
+      if (!r.ok) { let msg = ''; try { msg = (await r.json()).error; } catch { /* boş */ } throw new Error(msg || `İstek başarısız (${r.status})`); }
+      const buf = await r.arrayBuffer();
+      const ExcelJS = await excelLib();
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(buf);
+      sheetNames = wb.worksheets.map((w) => w.name);
+      const want = (cfg.tabs || []).map((t) => t.name).filter(Boolean);
       const out = [];
+      hiddenCount = 0;
+      for (const ws of wb.worksheets) {
+        if (want.length ? !want.includes(ws.name) : ws.state && ws.state !== 'visible') { if (!want.length) hiddenCount++; continue; }
+        const rows = [];
+        ws.eachRow({ includeEmpty: true }, (row, i) => { rows[i - 1] = Array.from(row.values.slice(1), cellValue); });
+        for (let k = 0; k < rows.length; k++) if (!rows[k]) rows[k] = [];
+        out.push({ t: { name: ws.name }, p: finish(parseTab(ws.name, rows)) });
+      }
+      return out;
+    }
+    /** 2) Yedek: sekme başına CSV (sekme adı ya da gid ile) */
+    async function loadCsv() {
+      const list = (cfg.tabs && cfg.tabs.length ? cfg.tabs : cfg.found && cfg.found.length ? cfg.found.slice(0, 15) : cfg.fallback || []).map((t) => ({ ...t, name: tabLabel(t) }));
+      const out = [], errs = [];
       let i = 0;
       const worker = async () => {
         while (i < list.length) {
@@ -61,20 +78,30 @@ export function inventoryPage(kind) {
           try {
             const q = t.gid ? `gid=${t.gid}&name=${encodeURIComponent(t.name)}` : `name=${encodeURIComponent(t.name)}`;
             const r = await api.get(`inv/${kind}/tab?${q}`);
-            const p = parseTab(t.name, parseCsv(r.csv, ','));
-            p.moves = p.moves.map(enrich); p.balances = p.balances.map(enrich);
-            out.push({ t, p });
-          } catch (e) { loadErr.push(`${t.name}: ${e.message}`); }
+            out.push({ t, p: finish(parseTab(t.name, parseCsv(r.csv, ','))) });
+          } catch (e) { errs.push(`${t.name}: ${e.message}`); }
         }
       };
-      if (cfg.id) await Promise.all([worker(), worker(), worker()]);
-      tabs = list.map((t) => out.find((x) => x.t === t)).filter(Boolean);
+      await Promise.all([worker(), worker(), worker()]);
+      return { out: list.map((t) => out.find((x) => x.t === t)).filter(Boolean), errs };
+    }
+    async function load(force) {
+      mount($('#ivHead'), html`<div class="loading"><div class="spin"></div><span>Tablo okunuyor…</span></div>`);
+      try { cfg = await api.get(`inv/${kind}/config`); } catch (e) { return mount($('#ivHead'), html`<div class="callout err">${icon('alert')}<div class="c"><b>Okunamadı</b>${e.message}</div></div>`); }
+      loadErr = []; tabs = []; method = '';
+      if (cfg.id) {
+        try { tabs = await loadXlsx(); method = 'xlsx'; } catch (e) { loadErr.push(`Tablo Excel olarak indirilemedi: ${e.message}`); }
+        if (method !== 'xlsx') {
+          const r = await loadCsv();
+          if (r.out.length) { tabs = r.out; method = 'csv'; loadErr = r.errs; } else loadErr.push(...r.errs);
+        }
+      }
       loadedAt = new Date().toISOString();
-      if (force) toast('Tablo yeniden okundu', 'ok');
+      if (force) toast(tabs.length ? 'Tablo yeniden okundu' : 'Tablo okunamadı', tabs.length ? 'ok' : 'err');
       drawAll();
     }
 
-    const allMoves = () => [...tabs.flatMap((x) => x.p.moves), ...siteMoves(site).map(enrich)];
+    const allMoves = () => tabs.flatMap((x) => x.p.moves);
     function filtered() {
       const words = fold(f.q).split(' ').filter(Boolean);
       return allMoves().filter((m) => {
@@ -86,7 +113,6 @@ export function inventoryPage(kind) {
         if (f.category && m.category !== f.category) return false;
         if (f.source && (m.from || m.to) !== f.source && m.from !== f.source && m.to !== f.source) return false;
         if (f.tab && m.tab !== f.tab) return false;
-        if (f.origin && m.src !== f.origin) return false;
         if (words.length) {
           const hay = fold(`${m.sku} ${m.name} ${m.brand} ${m.category} ${m.from} ${m.to} ${m.doc} ${m.note} ${m.type} ${m.who}`);
           if (!words.every((w) => hay.includes(w))) return false;
@@ -104,10 +130,11 @@ export function inventoryPage(kind) {
       const kinds = tabs.map((x) => `${x.t.name} (${x.p.kind === 'moves' ? `${n(x.p.moves.length)} hareket` : x.p.kind === 'balance' ? `${n(x.p.balances.length)} ürün stoğu` : `${n(Math.max(0, x.p.rows.length - 1))} satır`})`);
       const sheetUrl = cfg.id ? `https://docs.google.com/spreadsheets/d/${cfg.id}/edit` : '';
       mount($('#ivHead'), html`<div class="stack" style="gap:8px">
-        ${!cfg.id ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>Tablo bağlı değil</b>${kind === 'envanter' ? 'Sipariş Stok Kontrol sayfasında stok tablosunun bağlantısını kaydedin; bu menü aynı tabloyu kullanır.' : 'Tablo ayarından depo tablosunun bağlantısını girin.'}</div></div>` : ''}
-        ${loadErr.length ? html`<div class="callout err">${icon('alert')}<div class="c"><b>Bazı sayfalar okunamadı</b>${loadErr.join(' · ')}</div></div>` : ''}
-        ${cfg.id && !tabs.length && !loadErr.length ? html`<div class="callout info">${icon('info')}<div class="c"><b>Okunacak sayfa bulunamadı</b>${cfgEditor ? '“Tablo ayarı”ndan sayfa adlarını ekleyin.' : 'Yöneticinin tablo ayarından sayfa seçmesi gerekiyor.'}</div></div>` : ''}
-        <div class="row wrap muted small" style="gap:6px">${sheetUrl ? html`<a href="${sheetUrl}" target="_blank" rel="noopener noreferrer">${icon('sheet')} Tabloyu aç</a> ·` : ''} Okunan sayfalar: ${kinds.join(' · ') || '—'} · Site kayıtları: ${n(site.length)} · ${loadedAt ? trDateTime(loadedAt) : ''}</div>
+        ${!cfg.id ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>Tablo bağlı değil</b>${cfgEditor ? '“Tablo ayarı”ndan tablonun linkini girin.' : 'Yöneticinin “Tablo ayarı”ndan tablonun linkini girmesi gerekiyor.'}</div></div>` : ''}
+        ${cfg.id && !tabs.length ? html`<div class="callout err">${icon('alert')}<div class="c"><b>Tablo okunamadı</b>${loadErr.join(' · ') || 'Tabloda okunacak sayfa yok.'}<div class="small" style="margin-top:6px">Kontrol edin: tablo Google E-Tablolar dosyası mı (.xlsx yüklenmişse “Dosya → Google E-Tablolar olarak kaydet”), paylaşım “Bağlantıya sahip olan herkes → Görüntüleyen” mi${kind === 'depo' ? ', Tablo ayarındaki bağlantı doğru mu' : ', Sipariş Stok Kontrol’deki bağlantı doğru mu'}.</div></div></div>` : ''}
+        ${tabs.length && loadErr.length ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>Bazı sayfalar okunamadı</b>${loadErr.join(' · ')}</div></div>` : ''}
+        ${tabs.length && !tabs.some((x) => x.p.kind !== 'table') ? html`<div class="callout info">${icon('info')}<div class="c"><b>Tablo okundu ama giriş/çıkış ya da stok sütunları tanınmadı</b>Sayfalar “Tablo görünümü” sekmesinde olduğu gibi görünür. Başlık satırında Tarih, Ürün/SKU, Giriş/Çıkış/Miktar, Kalan gibi sütun adları olmalı.</div></div>` : ''}
+        <div class="row wrap muted small" style="gap:6px">${sheetUrl ? html`<a href="${sheetUrl}" target="_blank" rel="noopener noreferrer">${icon('sheet')} Tabloyu aç</a> ·` : ''} Okunan sayfalar: ${kinds.join(' · ') || '—'}${hiddenCount ? ` · ${hiddenCount} gizli sayfa atlandı` : ''} · ${method === 'csv' ? 'sekme sekme okundu · ' : ''}${loadedAt ? trDateTime(loadedAt) : ''}</div>
         ${tabs.some((x) => x.p.kind === 'table') ? html`<div class="muted xs">Hareket ya da stok sütunları tanınmayan sayfalar yalnızca “Tablo görünümü”nde gösterilir.</div>` : ''}
       </div>`);
     }
@@ -126,9 +153,8 @@ export function inventoryPage(kind) {
         <label class="f">Yön<select class="input sm" data-f="type"><option value="">Giriş + Çıkış</option><option value="in" ${f.type === 'in' ? 'selected' : ''}>Yalnız giriş</option><option value="out" ${f.type === 'out' ? 'selected' : ''}>Yalnız çıkış</option></select></label>
         ${brands.length ? sel('brand', 'Marka', brands, f.brand) : ''}
         ${cats.length ? sel('category', 'Kategori', cats, f.category) : ''}
-        ${sources.length ? sel('source', 'Nereden / Nereye', sources, f.source) : ''}
+        ${sources.length ? sel('source', 'Firma', sources, f.source) : ''}
         ${tabNames.length > 1 ? sel('tab', 'Sayfa', tabNames, f.tab) : ''}
-        <label class="f">Kaynak<select class="input sm" data-f="origin"><option value="">Tablo + site</option><option value="sheet" ${f.origin === 'sheet' ? 'selected' : ''}>Yalnız tablo</option><option value="site" ${f.origin === 'site' ? 'selected' : ''}>Yalnız site kaydı</option></select></label>
         <button class="btn sm ghost" id="fClear">${icon('x')}Temizle</button>
       </div></div>`);
       const box = $('#ivFilters');
@@ -175,8 +201,11 @@ export function inventoryPage(kind) {
     }
 
     function drawBody() {
-      $('#ivTabs').querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === view));
-      const fn = { moves: drawMoves, items: drawItems, sources: drawSources, time: drawTime, stock: drawStock, raw: drawRaw, entry: drawEntry }[view] || drawMoves;
+      // Firmalar sekmesi yalnızca tabloda firma (nereden/nereye/tedarikçi) bilgisi varsa görünür
+      const firms = hasFirms();
+      if (view === 'sources' && !firms) view = 'moves';
+      $('#ivTabs').querySelectorAll('[data-v]').forEach((b) => { b.classList.toggle('on', b.dataset.v === view); if (b.dataset.v === 'sources') b.classList.toggle('hidden', !firms); });
+      const fn = { moves: drawMoves, items: drawItems, sources: drawSources, time: drawTime, stock: drawStock, raw: drawRaw }[view] || drawMoves;
       fn();
     }
 
@@ -203,13 +232,18 @@ export function inventoryPage(kind) {
 
     function drawMoves() {
       const rows = sorter(filtered());
+      // Tabloda hiç dolu olmayan sütunlar gösterilmez
+      const all = allMoves();
+      const has = (k) => all.some((m) => m[k]);
+      const show = { sku: has('sku'), from: has('from'), to: has('to'), doc: has('doc'), note: has('note') || all.some((m) => m.type && !/^(giris|cikis)$/.test(fold(m.type))), who: has('who') };
+      const cols = 5 + Object.values(show).filter(Boolean).length;
       const body = fresh('#ivBody');
-      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('date', 'Tarih')}${th('name', 'Ürün')}${th('sku', 'SKU')}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('from', 'Nereden')}${th('to', 'Nereye')}${th('doc', 'Belge')}${th('note', 'Açıklama')}${th('tab', 'Sayfa')}</tr></thead><tbody>
-        ${rows.length ? rows.slice(0, shown).map((m) => html`<tr><td class="nowrap">${m.date ? trDate(m.date) : html`<span class="muted">tarih yok</span>`}</td><td>${itemLink(m)}<div class="muted xs">${[m.brand, m.category].filter(Boolean).join(' · ')}</div></td><td class="small muted">${m.sku}</td>
+      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('date', 'Tarih')}${th('name', 'Ürün')}${show.sku ? th('sku', 'SKU') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${show.from ? th('from', 'Nereden') : ''}${show.to ? th('to', 'Nereye') : ''}${show.doc ? th('doc', 'Belge') : ''}${show.note ? th('note', 'Açıklama') : ''}${show.who ? th('who', 'Kaydeden') : ''}${th('tab', 'Sayfa')}</tr></thead><tbody>
+        ${rows.length ? rows.slice(0, shown).map((m) => html`<tr><td class="nowrap">${m.date ? trDate(m.date) : html`<span class="muted">tarih yok</span>`}</td><td>${itemLink(m)}<div class="muted xs">${[m.brand, m.category].filter(Boolean).join(' · ')}</div></td>${show.sku ? html`<td class="small muted">${m.sku}</td>` : ''}
           <td class="num">${m.in ? html`<b style="color:var(--ok)">+${n(m.in)}</b>` : ''}</td><td class="num">${m.out ? html`<b style="color:var(--danger)">−${n(m.out)}</b>` : ''}</td>
-          <td class="small">${m.from}</td><td class="small">${m.to}</td><td class="small">${m.doc}</td><td class="small" style="max-width:280px">${m.note}${m.type && !/^(giris|cikis)$/.test(fold(m.type)) ? html` <span class="badge">${m.type}</span>` : ''}</td>
-          <td class="small">${m.src === 'site' ? html`<span class="badge info" title="${m.who ? 'Kaydeden: ' + personName(m.who) : ''}">site</span>` : html`<span class="muted">${m.tab}${m.row ? ' #' + m.row : ''}</span>`}</td></tr>`)
-        : html`<tr><td colspan="10">${emptyState('history', 'Hareket yok', 'Filtreleri değiştirmeyi deneyin.')}</td></tr>`}
+          ${show.from ? html`<td class="small">${m.from}</td>` : ''}${show.to ? html`<td class="small">${m.to}</td>` : ''}${show.doc ? html`<td class="small">${m.doc}</td>` : ''}${show.note ? html`<td class="small" style="max-width:280px">${m.note}${m.type && !/^(giris|cikis)$/.test(fold(m.type)) ? html` <span class="badge">${m.type}</span>` : ''}</td>` : ''}${show.who ? html`<td class="small">${m.who}</td>` : ''}
+          <td class="small"><span class="muted">${m.tab}${m.row ? ' #' + m.row : ''}</span></td></tr>`)
+        : html`<tr><td colspan="${cols}">${emptyState('history', 'Hareket yok', all.length ? 'Filtreleri değiştirmeyi deneyin.' : 'Tabloda tarihli giriş/çıkış satırı bulunamadı; “Stok” ve “Tablo görünümü” sekmelerine bakın.')}</td></tr>`}
       </tbody></table></div>${more(rows.length)}`);
       wireSort(body, drawMoves); wireItems(body); wireMore(drawMoves);
     }
@@ -231,9 +265,6 @@ export function inventoryPage(kind) {
         cur.name = cur.name || s.name; cur.brand = cur.brand || s.brand; cur.category = cur.category || s.category;
         map.set(s.key, cur);
       }
-      const siteNet = new Map();
-      for (const m of siteMoves(site)) siteNet.set(itemKey(m), (siteNet.get(itemKey(m)) || 0) + m.in - m.out);
-      for (const [k, v] of siteNet) { const cur = map.get(k); if (cur) cur.site = v; }
       return [...map.values()];
     }
 
@@ -247,15 +278,33 @@ export function inventoryPage(kind) {
       wireSort(body, drawItems); wireItems(body); wireMore(drawItems);
     }
 
+    const hasFirms = () => allMoves().some((m) => m.from || m.to);
+    /** Firma başına: gelen (giriş) ve giden (çıkış) miktarlar, ilk/son tarih, ürünler */
+    function firmRows(ms) {
+      const map = new Map();
+      for (const m of ms) {
+        for (const [name, q, dir] of [[m.from, m.in, 'in'], [m.to, m.out, 'out']]) {
+          if (!name || !q) continue;
+          let x = map.get(name);
+          if (!x) { x = { name, in: 0, out: 0, count: 0, first: '', last: '', items: new Map() }; map.set(name, x); }
+          x[dir] += q; x.count++;
+          if (m.date) { if (!x.first || m.date < x.first) x.first = m.date; if (!x.last || m.date > x.last) x.last = m.date; }
+          const nm = m.name || m.sku;
+          x.items.set(nm, (x.items.get(nm) || 0) + q);
+        }
+      }
+      return [...map.values()];
+    }
     function drawSources() {
-      const rows = bySource(filtered());
+      const rows = sorter(firmRows(filtered()).map((x) => ({ ...x, total: x.in + x.out })));
       const body = fresh('#ivBody');
-      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t"><thead><tr><th>Nereden</th><th class="num">Gelen miktar</th><th class="num">Giriş sayısı</th><th>İlk</th><th>Son</th><th>En çok gelen ürünler</th></tr></thead><tbody>
-        ${rows.length ? rows.map((s) => html`<tr><td><a href="#" data-src="${s.name}"><b>${s.name}</b></a></td><td class="num big">${n(s.qty)}</td><td class="num">${n(s.count)}</td><td class="nowrap small">${s.first ? trDate(s.first) : '—'}</td><td class="nowrap small">${s.last ? trDate(s.last) : '—'}</td>
-          <td class="small">${[...s.items.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} (${n(v)})`).join(' · ')}${s.items.size > 5 ? ` · +${s.items.size - 5} ürün` : ''}</td></tr>`)
-        : html`<tr><td colspan="6">${emptyState('store', 'Girişlerde “nereden” bilgisi yok', 'Tabloda Nereden/Tedarikçi/Firma sütunu varsa burada listelenir.')}</td></tr>`}
+      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('name', 'Firma')}${th('in', 'Gelen (giriş)', 'num')}${th('out', 'Giden (çıkış)', 'num')}${th('count', 'Hareket', 'num')}${th('first', 'İlk')}${th('last', 'Son')}<th>Ürünler</th></tr></thead><tbody>
+        ${rows.length ? rows.map((x) => html`<tr><td><a href="#" data-src="${x.name}"><b>${x.name}</b></a></td><td class="num" style="color:var(--ok)">${x.in ? n(x.in) : ''}</td><td class="num" style="color:var(--danger)">${x.out ? n(x.out) : ''}</td><td class="num">${n(x.count)}</td><td class="nowrap small">${x.first ? trDate(x.first) : '—'}</td><td class="nowrap small">${x.last ? trDate(x.last) : '—'}</td>
+          <td class="small">${[...x.items.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} (${n(v)})`).join(' · ')}${x.items.size > 5 ? ` · +${x.items.size - 5} ürün` : ''}</td></tr>`)
+        : html`<tr><td colspan="7">${emptyState('store', 'Bu filtrede firma yok', '')}</td></tr>`}
       </tbody></table></div>`);
-      body.addEventListener('click', (e) => { const a = e.target.closest('[data-src]'); if (!a) return; e.preventDefault(); f.source = a.dataset.src === '(belirtilmemiş)' ? '' : a.dataset.src; view = 'moves'; drawFilters(); drawKpisAndBody(); });
+      wireSort(body, drawSources);
+      body.addEventListener('click', (e) => { const a = e.target.closest('[data-src]'); if (!a) return; e.preventDefault(); f.source = a.dataset.src; view = 'moves'; drawFilters(); drawKpisAndBody(); });
     }
 
     function drawTime() {
@@ -277,9 +326,9 @@ export function inventoryPage(kind) {
       const rows = sorter(stockMap().filter((x) => (!f.brand || x.brand === f.brand) && (!f.category || x.category === f.category) && (!words.length || words.every((w) => fold(`${x.sku} ${x.name} ${x.brand} ${x.category}`).includes(w)))));
       const hasSheet = rows.some((x) => x.sheetBal != null);
       const body = fresh('#ivBody');
-      mount(body, html`<div class="card-b muted xs" style="padding-bottom:0">Tüm kayıtlar üzerinden (tarih filtresi uygulanmaz). ${hasSheet ? '“Tablodaki kalan”, tablonun stok/kalan sayfasından okunur.' : ''} Hareket neti = tablo + site kayıtlarındaki giriş − çıkış.</div>
-        <div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('name', 'Ürün')}${th('sku', 'SKU')}${th('brand', 'Marka')}${th('category', 'Kategori')}${hasSheet ? th('sheetBal', 'Tablodaki kalan', 'num') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('net', 'Hareket neti', 'num')}${th('site', 'Site kaydı ±', 'num')}${th('last', 'Son hareket')}</tr></thead><tbody>
-          ${rows.length ? rows.slice(0, shown).map((x) => html`<tr><td>${itemLink(x)}</td><td class="small muted">${x.sku}</td><td class="small">${x.brand}</td><td class="small">${x.category}</td>${hasSheet ? html`<td class="num big">${x.sheetBal == null ? '—' : n(x.sheetBal)}</td>` : ''}<td class="num">${x.in == null ? '—' : n(x.in)}</td><td class="num">${x.out == null ? '—' : n(x.out)}</td><td class="num ${hasSheet ? '' : 'big'}">${x.net == null ? '—' : n(x.net)}</td><td class="num">${x.site ? (x.site > 0 ? '+' : '') + n(x.site) : ''}</td><td class="nowrap small">${x.last ? trDate(x.last) : '—'}</td></tr>`)
+      mount(body, html`<div class="card-b muted xs" style="padding-bottom:0">Anlık stok: tarih filtresi uygulanmaz. ${hasSheet ? '“Anlık stok”, tablonun stok/kalan sütunundan okunur; giriş/çıkış tablodaki hareketlerin toplamıdır.' : 'Tabloda stok/kalan sütunu yok; anlık stok = tablodaki toplam giriş − çıkış.'}</div>
+        <div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('name', 'Ürün')}${th('sku', 'SKU')}${th('brand', 'Marka')}${th('category', 'Kategori')}${hasSheet ? th('sheetBal', 'Anlık stok', 'num') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('net', hasSheet ? 'Hareket neti' : 'Anlık stok', 'num')}${th('last', 'Son hareket')}</tr></thead><tbody>
+          ${rows.length ? rows.slice(0, shown).map((x) => html`<tr><td>${itemLink(x)}</td><td class="small muted">${x.sku}</td><td class="small">${x.brand}</td><td class="small">${x.category}</td>${hasSheet ? html`<td class="num big">${x.sheetBal == null ? '—' : n(x.sheetBal)}</td>` : ''}<td class="num">${x.in == null ? '—' : n(x.in)}</td><td class="num">${x.out == null ? '—' : n(x.out)}</td><td class="num ${hasSheet ? '' : 'big'}">${x.net == null ? '—' : n(x.net)}</td><td class="nowrap small">${x.last ? trDate(x.last) : '—'}</td></tr>`)
           : html`<tr><td colspan="10">${emptyState('archive', 'Stok bilgisi yok', '')}</td></tr>`}
         </tbody></table></div>${more(rows.length)}`);
       wireSort(body, drawStock); wireItems(body); wireMore(drawStock);
@@ -301,136 +350,11 @@ export function inventoryPage(kind) {
         <div class="row wrap" style="gap:8px"><select class="input sm" id="rawTab">${tabs.map((x, i) => html`<option value="${i}" ${i === rawTab ? 'selected' : ''}>${x.t.name}</option>`)}</select>
           <div class="search" style="width:260px">${icon('search')}<input class="input sm" id="rawQ" placeholder="Bu sayfada ara…" value="${rawQ}"></div><span class="muted small">${n(data.length)} satır · tanınan sütunlar: ${Object.keys(p.cols).map((k) => FIELD_LABEL[k]).join(', ') || 'yok'}</span></div>
         <div class="tw" style="max-height:62vh"><table class="t sheetlike"><thead><tr><th class="muted">#</th>${Array.from({ length: width }, (_, i) => html`<th title="${fieldBy[i] ? 'tanındı: ' + FIELD_LABEL[fieldBy[i]] : ''}"><span class="muted xs">${colName(i)}</span><div>${header[i] || ''}${fieldBy[i] ? html` <span class="badge ok">${FIELD_LABEL[fieldBy[i]]}</span>` : ''}</div></th>`)}</tr></thead><tbody>
-          ${data.slice(0, shown).map(({ r, i }) => html`<tr><td class="muted xs">${i}</td>${Array.from({ length: width }, (_, k) => html`<td class="small nowrap">${r[k] || ''}</td>`)}</tr>`)}
+          ${data.slice(0, shown).map(({ r, i }) => html`<tr><td class="muted xs">${i}</td>${Array.from({ length: width }, (_, k) => html`<td class="small nowrap ${typeof r[k] === 'number' ? 'num' : ''}">${typeof r[k] === 'number' ? r[k].toLocaleString('tr-TR', { maximumFractionDigits: 3 }) : r[k] || ''}</td>`)}</tr>`)}
         </tbody></table></div>${more(data.length)}</div>`);
       $('#rawTab').addEventListener('change', (e) => { rawTab = +e.target.value; shown = PAGE_SIZE; drawRaw(); });
       $('#rawQ').addEventListener('input', (e) => { rawQ = e.target.value; const pos = e.target.selectionStart; shown = PAGE_SIZE; drawRaw(); const i = $('#rawQ'); i.focus(); i.setSelectionRange(pos, pos); });
       wireMore(drawRaw);
-    }
-
-    // ------------------------------------------------------------ giriş / çıkış kaydı (sitede saklanır)
-    function blankRow(o = {}) { return { id: null, date: today(), type: 'in', sku: '', name: '', qty: '', party: '', doc: '', note: '', ...o }; }
-    function knownItems() {
-      const map = new Map();
-      for (const p of state.config.products) map.set(itemKey(p), { sku: p.sku || '', name: p.name, brand: p.brand || '', category: p.category || '' });
-      for (const m of allMoves()) { const k = itemKey(m); if (!map.has(k)) map.set(k, { sku: m.sku, name: m.name, brand: m.brand, category: m.category }); }
-      return [...map.values()];
-    }
-    function validate(r) {
-      const errs = [];
-      if (!ymdOf(r.date)) errs.push('tarih');
-      if (!String(r.sku).trim() && !String(r.name).trim()) errs.push('ürün');
-      const q = num(r.qty);
-      if (q == null || q === 0) errs.push('miktar');
-      else if (r.type !== 'adjust' && q < 0) errs.push('miktar pozitif olmalı');
-      return errs;
-    }
-    function drawEntry() {
-      const body = fresh('#ivBody');
-      const items = knownItems();
-      const mySite = site.slice().sort((a, b) => (b.date + b.at < a.date + a.at ? -1 : 1));
-      const sel = new Set();
-      mount(body, html`<div class="card-b stack">
-        <div class="muted small">Excel'deki gibi satır satır girin; Excel'den kopyaladığınız satırları ilk hücreye yapıştırabilirsiniz (sütun sırası: Tarih · İşlem · SKU · Ürün · Miktar · Nereden/Nereye · Belge · Açıklama). Kayıtlar sitede saklanır, tabloya yazılmaz; raporlarda “site” olarak görünür.</div>
-        <datalist id="ivSkus">${items.filter((x) => x.sku).map((x) => html`<option value="${x.sku}">${x.name}</option>`)}</datalist>
-        <datalist id="ivNames">${items.map((x) => html`<option value="${x.name}">${x.sku}</option>`)}</datalist>
-        <div class="tw"><table class="t entry"><thead><tr><th>Tarih</th><th>İşlem</th><th>SKU</th><th>Ürün</th><th class="num">Miktar</th><th>Nereden / Nereye</th><th>Belge no</th><th>Açıklama</th><th></th></tr></thead><tbody id="gridBody">
-          ${grid.map((r, i) => html`<tr data-r="${i}" class="${r.id ? 'editing' : ''}">
-            <td><input class="input sm" type="date" data-k="date" value="${r.date}"></td>
-            <td><select class="input sm" data-k="type" style="min-width:140px">${Object.entries(TYPE_LABEL).map(([k, l]) => html`<option value="${k}" ${r.type === k ? 'selected' : ''}>${l}</option>`)}</select></td>
-            <td><input class="input sm" data-k="sku" list="ivSkus" value="${r.sku}" style="width:130px"></td>
-            <td><input class="input sm" data-k="name" list="ivNames" value="${r.name}" style="min-width:200px"></td>
-            <td><input class="input sm num" data-k="qty" inputmode="decimal" value="${r.qty}" style="width:90px" placeholder="${r.type === 'adjust' ? '± adet' : 'adet'}"></td>
-            <td><input class="input sm" data-k="party" value="${r.party}" placeholder="${r.type === 'out' ? 'nereye' : 'nereden'}"></td>
-            <td><input class="input sm" data-k="doc" value="${r.doc}" style="width:110px"></td>
-            <td><input class="input sm" data-k="note" value="${r.note}"></td>
-            <td class="nowrap">${r.id ? html`<span class="badge warn" title="Var olan kaydı düzeltiyorsunuz">düzeltme</span>` : ''}<button class="btn ghost icon sm" data-del="${i}" title="Satırı kaldır">${icon('x')}</button></td></tr>`)}
-        </tbody></table></div>
-        <div class="row wrap" style="gap:8px"><button class="btn" id="addRow">${icon('plus')}Satır ekle</button><button class="btn" id="add5">5 satır ekle</button><span class="spacer"></span><span class="muted small" id="gridInfo"></span><button class="btn primary" id="saveGrid">${icon('check')}Kaydet</button></div>
-        <h3 style="margin:10px 0 0">Site kayıtları <span class="muted small">(${n(mySite.length)})</span></h3>
-        <div class="row wrap" style="gap:8px"><button class="btn sm danger" id="delSel" disabled>${icon('trash')}Seçilenleri sil</button><span class="muted xs">Bir kaydı düzeltmek için “Düzelt”e basın; yukarıdaki tabloya gelir.</span></div>
-        <div class="tw" style="max-height:50vh"><table class="t"><thead><tr><th class="sel"><input type="checkbox" id="selAll"></th><th>Tarih</th><th>İşlem</th><th>Ürün</th><th class="num">Miktar</th><th>Nereden/Nereye</th><th>Belge</th><th>Açıklama</th><th>Kaydeden</th><th></th></tr></thead><tbody>
-          ${mySite.length ? mySite.slice(0, shown).map((m) => html`<tr><td class="sel"><input type="checkbox" data-s="${m.id}"></td><td class="nowrap">${trDate(m.date)}</td><td><span class="badge ${m.type === 'in' ? 'ok' : m.type === 'out' ? 'err' : 'warn'}">${TYPE_LABEL[m.type]}</span></td><td><b>${m.name || m.sku}</b><div class="muted xs">${m.sku}</div></td><td class="num big">${m.type === 'out' || (m.type === 'adjust' && m.qty < 0) ? '−' : '+'}${n(Math.abs(m.qty))}</td><td class="small">${m.party}</td><td class="small">${m.doc}</td><td class="small">${m.note}</td><td class="small nowrap">${personName(m.by)}<div class="muted xs">${trDateTime(m.at)}${m.editedBy ? ` · düzelten ${personName(m.editedBy)}` : ''}</div></td><td><button class="btn sm ghost" data-edit="${m.id}">${icon('edit')}Düzelt</button></td></tr>`)
-          : html`<tr><td colspan="10">${emptyState('plus', 'Henüz site kaydı yok', '')}</td></tr>`}
-        </tbody></table></div>${more(mySite.length)}
-      </div>`);
-      const gb = $('#gridBody');
-      const info = () => { const ok = grid.filter((r) => !validate(r).length).length; $('#gridInfo').textContent = `${ok} / ${grid.length} satır hazır`; };
-      info();
-      gb.addEventListener('input', (e) => {
-        const tr = e.target.closest('[data-r]'), k = e.target.dataset.k;
-        if (!tr || !k) return;
-        const r = grid[+tr.dataset.r];
-        r[k] = e.target.value;
-        // SKU ya da ad seçilince diğerini doldur
-        if (k === 'sku') { const it = items.find((x) => x.sku && x.sku.toUpperCase() === r.sku.trim().toUpperCase()); if (it) { r.name = it.name; tr.querySelector('[data-k="name"]').value = it.name; } }
-        if (k === 'name') { const it = items.find((x) => x.name === r.name); if (it && it.sku && !r.sku) { r.sku = it.sku; tr.querySelector('[data-k="sku"]').value = it.sku; } }
-        if (k === 'type') { tr.querySelector('[data-k="party"]').placeholder = r.type === 'out' ? 'nereye' : 'nereden'; tr.querySelector('[data-k="qty"]').placeholder = r.type === 'adjust' ? '± adet' : 'adet'; }
-        tr.classList.toggle('bad', false);
-        info();
-      });
-      gb.addEventListener('paste', (e) => {
-        const text = (e.clipboardData || window.clipboardData).getData('text');
-        if (!text || (!text.includes('\t') && !text.includes('\n'))) return;
-        e.preventDefault();
-        const start = +e.target.closest('[data-r]').dataset.r;
-        const lines = text.replace(/\r/g, '').split('\n').filter((l) => l.trim());
-        const typeOf = (s) => { const x = fold(s); return /cik/.test(x) ? 'out' : /sayim|duzelt|adjust/.test(x) ? 'adjust' : 'in'; };
-        lines.forEach((l, j) => {
-          const c = l.split('\t');
-          const row = blankRow({ date: ymdOf(c[0]) || today(), type: typeOf(c[1] || ''), sku: (c[2] || '').trim(), name: (c[3] || '').trim(), qty: (c[4] || '').trim(), party: (c[5] || '').trim(), doc: (c[6] || '').trim(), note: (c[7] || '').trim() });
-          if (!row.name && row.sku) { const it = items.find((x) => x.sku && x.sku.toUpperCase() === row.sku.toUpperCase()); if (it) row.name = it.name; }
-          grid[start + j] = row;
-        });
-        toast(`${lines.length} satır yapıştırıldı`, 'ok');
-        drawEntry();
-      });
-      gb.addEventListener('click', (e) => { const b = e.target.closest('[data-del]'); if (!b) return; grid.splice(+b.dataset.del, 1); if (!grid.length) grid.push(blankRow()); drawEntry(); });
-      $('#addRow').addEventListener('click', () => { const last = grid[grid.length - 1]; grid.push(blankRow({ date: last ? last.date : today(), type: last ? last.type : 'in' })); drawEntry(); });
-      $('#add5').addEventListener('click', () => { for (let i = 0; i < 5; i++) grid.push(blankRow()); drawEntry(); });
-      $('#saveGrid').addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
-        const filled = grid.filter((r) => r.id || String(r.sku).trim() || String(r.name).trim() || String(r.qty).trim());
-        if (!filled.length) return toast('Kaydedilecek satır yok', 'err');
-        let bad = 0;
-        gb.querySelectorAll('[data-r]').forEach((tr) => { const r = grid[+tr.dataset.r]; const isFilled = filled.includes(r); const errs = isFilled ? validate(r) : []; tr.classList.toggle('bad', errs.length > 0); tr.title = errs.length ? 'Eksik/hatalı: ' + errs.join(', ') : ''; if (errs.length) bad++; });
-        if (bad) return toast(`${bad} satırda eksik ya da hatalı bilgi var (kırmızı satırlar)`, 'err');
-        const outs = filled.filter((r) => r.type === 'out').length, ins = filled.filter((r) => r.type === 'in').length, adj = filled.length - outs - ins;
-        if (!(await confirmDialog(`${filled.length} kayıt kaydedilsin mi? (${ins} giriş, ${outs} çıkış${adj ? `, ${adj} sayım düzeltme` : ''}) Tabloya yazılmaz; sitede saklanır.`, { title: 'Giriş / çıkış kaydı', ok: 'Kaydet' }))) return;
-        busy(btn, true, 'Kaydediliyor…');
-        try {
-          const r = await api.post(`inv/${kind}/moves`, { moves: filled.map((x) => ({ ...x, qty: num(x.qty) })) });
-          site = r.moves; grid = [blankRow()];
-          toast(`${r.added ? r.added + ' kayıt eklendi' : ''}${r.added && r.edited ? ', ' : ''}${r.edited ? r.edited + ' kayıt düzeltildi' : ''}`, 'ok');
-          drawFilters(); drawKpis(); drawEntry();
-        } catch (err) { toast(err.message, 'err'); busy($('#saveGrid'), false); }
-      });
-      body.addEventListener('change', (e) => {
-        if (e.target.id === 'selAll') body.querySelectorAll('[data-s]').forEach((c) => { c.checked = e.target.checked; if (c.checked) sel.add(c.dataset.s); else sel.delete(c.dataset.s); });
-        else if (e.target.dataset.s) { if (e.target.checked) sel.add(e.target.dataset.s); else sel.delete(e.target.dataset.s); }
-        $('#delSel').disabled = !sel.size;
-        $('#delSel').lastChild.textContent = sel.size ? `Seçilenleri sil (${sel.size})` : 'Seçilenleri sil';
-      });
-      body.addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
-        const ed = e.target.closest('[data-edit]');
-        if (ed) {
-          const m = site.find((x) => x.id === ed.dataset.edit);
-          if (!m) return;
-          if (grid.some((g) => g.id === m.id)) return toast('Bu kayıt zaten düzeltme tablosunda', 'err');
-          const empty = grid.length === 1 && !grid[0].sku && !grid[0].name && !grid[0].qty;
-          const row = blankRow({ id: m.id, date: m.date, type: m.type, sku: m.sku, name: m.name, qty: String(m.qty), party: m.party, doc: m.doc, note: m.note });
-          grid = empty ? [row] : [...grid, row];
-          drawEntry();
-          body.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          return;
-        }
-        if (e.target.closest('#delSel') && sel.size) {
-          if (!(await confirmDialog(`${sel.size} site kaydı silinsin mi? Bu işlem işlem geçmişine yazılır.`, { title: 'Kayıt sil', ok: 'Sil', danger: true }))) return;
-          try { const r = await api.del(`inv/${kind}/moves?ids=${[...sel].join(',')}`); site = r.moves; toast(`${r.removed} kayıt silindi`, 'ok'); drawFilters(); drawKpis(); drawEntry(); } catch (err) { toast(err.message, 'err'); }
-        }
-      });
-      wireMore(drawEntry);
     }
 
     // ------------------------------------------------------------ ürün detayı
@@ -452,41 +376,49 @@ export function inventoryPage(kind) {
             <div class="kpi"><div class="l">Giriş</div><div class="v" style="color:var(--ok)">${n(s ? s.in : 0)}</div></div>
             <div class="kpi"><div class="l">Çıkış</div><div class="v" style="color:var(--danger)">${n(s ? s.out : 0)}</div></div>
             <div class="kpi"><div class="l">Net</div><div class="v">${n(s ? s.in - s.out : 0)}</div></div>
-            ${st && st.sheetBal != null ? html`<div class="kpi"><div class="l">Tablodaki kalan</div><div class="v">${n(st.sheetBal)}</div></div>` : ''}
+            ${st && st.sheetBal != null ? html`<div class="kpi"><div class="l">Anlık stok</div><div class="v">${n(st.sheetBal)}</div></div>` : ''}
           </div>
           <div class="muted small">İlk hareket: ${s && s.first ? trDate(s.first) : '—'} · Son giriş: ${s && s.lastIn ? trDate(s.lastIn) : '—'} · Son çıkış: ${s && s.lastOut ? trDate(s.lastOut) : '—'}</div>
           ${srcs.length ? html`<div><b class="small">Nereden geldi</b><div class="row wrap" style="gap:6px;margin-top:4px">${srcs.map(([k, v]) => html`<span class="badge">${k} · ${n(v)}</span>`)}</div></div>` : ''}
           ${dests.length ? html`<div><b class="small">Nereye gitti</b><div class="row wrap" style="gap:6px;margin-top:4px">${dests.map(([k, v]) => html`<span class="badge">${k} · ${n(v)}</span>`)}</div></div>` : ''}
           ${months.length ? html`<div><b class="small">Aylık (son 12 ay)</b>${months.map((r) => html`<div class="row" style="gap:8px;align-items:center;margin-top:3px"><span class="xs muted" style="width:70px">${r.key}</span><div style="flex:1;display:grid;gap:2px"><div style="height:6px;border-radius:3px;background:var(--ok);width:${(r.in / max) * 100}%"></div><div style="height:6px;border-radius:3px;background:var(--danger);width:${(r.out / max) * 100}%"></div></div><span class="xs" style="width:110px;text-align:right">+${n(r.in)} / −${n(r.out)}</span></div>`)}</div>` : ''}
           <div class="tw" style="max-height:40vh"><table class="t"><thead><tr><th>Tarih</th><th class="num">Giriş</th><th class="num">Çıkış</th><th>Nereden</th><th>Nereye</th><th>Belge</th><th>Açıklama</th><th>Kaynak</th></tr></thead><tbody>
-            ${ms.map((m) => html`<tr><td class="nowrap">${m.date ? trDate(m.date) : '—'}</td><td class="num" style="color:var(--ok)">${m.in ? '+' + n(m.in) : ''}</td><td class="num" style="color:var(--danger)">${m.out ? '−' + n(m.out) : ''}</td><td class="small">${m.from}</td><td class="small">${m.to}</td><td class="small">${m.doc}</td><td class="small">${m.note}</td><td class="small muted">${m.src === 'site' ? 'site · ' + personName(m.who) : m.tab}</td></tr>`)}
+            ${ms.map((m) => html`<tr><td class="nowrap">${m.date ? trDate(m.date) : '—'}</td><td class="num" style="color:var(--ok)">${m.in ? '+' + n(m.in) : ''}</td><td class="num" style="color:var(--danger)">${m.out ? '−' + n(m.out) : ''}</td><td class="small">${m.from}</td><td class="small">${m.to}</td><td class="small">${m.doc}</td><td class="small">${m.note}</td><td class="small muted">${m.tab}</td></tr>`)}
           </tbody></table></div></div>`,
       });
     }
 
     // ------------------------------------------------------------ tablo ayarı
     async function editConfig() {
-      const found = cfg.found || [];
-      const chosen = new Set((cfg.tabs || []).map((t) => t.gid || 'n:' + t.name));
-      const extra = (cfg.tabs || []).filter((t) => !t.gid || !found.some((x) => x.gid === t.gid));
+      // Sekme adları: Excel'den okunanlar (yoksa Google'ın sayfa listesi)
+      const names = sheetNames.length ? sheetNames : (cfg.found || []).map((t) => t.name);
+      const chosen = new Set((cfg.tabs || []).map((t) => t.name).filter(Boolean));
+      const extra = (cfg.tabs || []).filter((t) => !t.name || !names.includes(t.name));
       await modal({
         title: `${TITLES[kind]} · tablo ayarı`, size: 'md',
         body: html`<div class="stack">
-          ${kind === 'depo' ? html`<label class="f">Tablo bağlantısı<input class="input" name="id" value="${cfg.id ? `https://docs.google.com/spreadsheets/d/${cfg.id}/edit` : ''}" placeholder="https://docs.google.com/spreadsheets/d/…"></label>` : html`<div class="muted small">Bu menü, Sipariş Stok Kontrol sayfasındaki tabloyu kullanır.</div>`}
-          <div><b class="small">Okunacak sayfalar</b> <span class="muted xs">(hiçbiri seçilmezse bulunan ilk 15 sayfa okunur)</span>
-            ${found.length ? html`<div class="stack" style="gap:4px;margin-top:6px">${found.map((t) => html`<label class="row" style="gap:6px"><input type="checkbox" name="tab" value="${t.gid}" ${chosen.has(t.gid) ? 'checked' : ''}> ${t.name}</label>`)}</div>` : html`<div class="muted small" style="margin-top:6px">Sayfa listesi alınamadı; sayfa adlarını aşağıya yazın.</div>`}</div>
-          <label class="f">Ek sayfa adları / gid <span class="hint">her satıra bir tane; sayı yazarsanız gid olarak alınır</span><textarea class="input" name="extra" rows="3">${extra.map((t) => t.name || t.gid).join('\n')}</textarea></label>
+          <label class="f">Tablo bağlantısı <span class="hint">Google E-Tablolar linkini olduğu gibi yapıştırın</span><input class="input" name="id" value="${cfg.id ? `https://docs.google.com/spreadsheets/d/${cfg.id}/edit` : ''}" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
+          ${kind === 'envanter' && cfg.shared ? html`<div class="muted xs">Şu an Sipariş Stok Kontrol'ün tablosu kullanılıyor; buraya başka bir link kaydederseniz bu menü yalnızca onu okur.</div>` : ''}
+          <div><b class="small">Okunacak sayfalar</b> <span class="muted xs">(hiçbiri seçilmezse tüm görünür sayfalar okunur)</span>
+            ${names.length ? html`<div class="stack" style="gap:4px;margin-top:6px">${names.map((nm) => html`<label class="row" style="gap:6px"><input type="checkbox" name="tab" value="${nm}" ${chosen.has(nm) ? 'checked' : ''}> ${nm}</label>`)}</div>` : html`<div class="muted small" style="margin-top:6px">Sayfa listesi henüz okunamadı; bağlantıyı kaydedip yenileyin.</div>`}</div>
+          ${extra.length ? html`<label class="f">Diğer sayfa adları<textarea class="input" name="extra" rows="2">${extra.map((t) => t.name || t.gid).join('\n')}</textarea></label>` : html`<input type="hidden" name="extra" value="">`}
         </div>`,
         actions: [{ label: 'Vazgeç', value: 'cancel' }, { label: 'Kaydet', value: 'ok', variant: 'primary' }],
         onSubmit: async (_, d) => {
           const fm = d.querySelector('form');
-          const tabsSel = [...fm.querySelectorAll('[name="tab"]:checked')].map((c) => ({ gid: c.value, name: found.find((x) => x.gid === c.value)?.name || '' }));
-          const ex = fm.extra.value.split('\n').map((s) => s.trim()).filter(Boolean).map((s) => (/^\d+$/.test(s) ? { gid: s, name: '' } : { name: s, gid: null }));
+          const tabsSel = [...fm.querySelectorAll('[name="tab"]:checked')].map((c) => ({ name: c.value, gid: null }));
+          const ex = String(fm.extra.value || '').split('\n').map((x) => x.trim()).filter(Boolean).map((x) => (/^\d+$/.test(x) ? { gid: x, name: '' } : { name: x, gid: null }));
           const payload = { tabs: [...tabsSel, ...ex] };
-          if (kind === 'depo') payload.id = fm.id.value.trim();
+          {
+            payload.id = fm.id.value.trim();
+            const oldId = cfg.id;
+            const m = payload.id.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,100})/) || payload.id.match(/^([a-zA-Z0-9_-]{20,100})$/);
+            if (!m) throw new Error('Geçerli bir Google E-Tablolar bağlantısı yapıştırın');
+            if (m[1] !== oldId) payload.tabs = []; // yeni tablo: eski sekme seçimi geçersiz
+          }
           await api.put(`inv/${kind}/config`, payload);
           toast('Kaydedildi', 'ok');
-          load();
+          load(true);
         },
       });
     }
@@ -499,11 +431,13 @@ export function inventoryPage(kind) {
       const sub = `${f.from || f.to ? `${f.from ? trDate(f.from) : '…'} – ${f.to ? trDate(f.to) : '…'}` : 'tüm tarihler'}${f.q ? ` · arama: ${f.q}` : ''}${f.brand ? ` · ${f.brand}` : ''}${f.category ? ` · ${f.category}` : ''}`;
       await exportSheets(`${kind === 'depo' ? 'depo-stok' : 'urun-envanter'}-${today()}.xlsx`, [
         { title: 'Hareketler', columns: [{ label: 'Tarih', width: 12 }, { label: 'Ürün', width: 34 }, { label: 'SKU', width: 16 }, { label: 'Marka' }, { label: 'Kategori' }, { label: 'Giriş', num: true, width: 10 }, { label: 'Çıkış', num: true, width: 10 }, { label: 'Nereden', width: 22 }, { label: 'Nereye', width: 22 }, { label: 'Belge' }, { label: 'Açıklama', width: 40 }, { label: 'Kaynak', width: 18 }],
-          rows: ms.map((m) => [m.date ? trDate(m.date) : '', m.name, m.sku, m.brand, m.category, m.in || null, m.out || null, m.from, m.to, m.doc, m.note, m.src === 'site' ? `site (${m.who})` : `${m.tab}${m.row ? ' #' + m.row : ''}`]) },
+          rows: ms.map((m) => [m.date ? trDate(m.date) : '', m.name, m.sku, m.brand, m.category, m.in || null, m.out || null, m.from, m.to, m.doc, m.note, `${m.tab}${m.row ? ' #' + m.row : ''}`]) },
         { title: 'Ürün özeti', columns: [{ label: 'Ürün', width: 34 }, { label: 'SKU', width: 16 }, { label: 'Marka' }, { label: 'Kategori' }, { label: 'Giriş', num: true }, { label: 'Çıkış', num: true }, { label: 'Net', num: true }, { label: 'Hareket', num: true }, { label: 'Son giriş' }, { label: 'Son çıkış' }, { label: 'Nereden', width: 40 }],
           rows: items.map((x) => [x.name, x.sku, x.brand, x.category, x.in, x.out, x.in - x.out, x.count, x.lastIn ? trDate(x.lastIn) : '', x.lastOut ? trDate(x.lastOut) : '', [...x.sources.keys()].join(', ')]) },
-        { title: 'Nereden geldi', columns: [{ label: 'Nereden', width: 30 }, { label: 'Miktar', num: true }, { label: 'Giriş sayısı', num: true }, { label: 'İlk' }, { label: 'Son' }, { label: 'Ürünler', width: 60 }],
-          rows: bySource(ms).map((s) => [s.name, s.qty, s.count, s.first ? trDate(s.first) : '', s.last ? trDate(s.last) : '', [...s.items.entries()].map(([k, v]) => `${k} (${v})`).join(', ')]) },
+        { title: 'Stok', columns: [{ label: 'Ürün', width: 34 }, { label: 'SKU', width: 16 }, { label: 'Marka' }, { label: 'Kategori' }, { label: 'Anlık stok (tablo)', num: true }, { label: 'Giriş', num: true }, { label: 'Çıkış', num: true }, { label: 'Hareket neti', num: true }, { label: 'Son hareket' }],
+          rows: stockMap().map((x) => [x.name, x.sku, x.brand, x.category, x.sheetBal ?? null, x.in ?? null, x.out ?? null, x.net ?? null, x.last ? trDate(x.last) : '']) },
+        ...(hasFirms() ? [{ title: 'Firmalar', columns: [{ label: 'Firma', width: 30 }, { label: 'Gelen', num: true }, { label: 'Giden', num: true }, { label: 'Hareket', num: true }, { label: 'İlk' }, { label: 'Son' }, { label: 'Ürünler', width: 60 }],
+          rows: firmRows(ms).map((x) => [x.name, x.in, x.out, x.count, x.first ? trDate(x.first) : '', x.last ? trDate(x.last) : '', [...x.items.entries()].map(([k, v]) => `${k} (${v})`).join(', ')]) }] : []),
       ], `${TITLES[kind]} · ${sub}`);
     }
 

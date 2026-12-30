@@ -1,4 +1,4 @@
-// Ayarlar → Menü yetkileri (yalnızca site sahibi): her kullanıcı için her menüde Göremez / Görüntüleme / Düzenleme.
+// Ayarlar → Menü yetkileri (yalnızca site sahibi): listeden seçilen kullanıcı için her menüde Göremez / Görüntüleme / Düzenleme.
 // Bir kullanıcıya hiç özel ayar yapılmazsa rolüne göre eski kurallar geçerlidir ("Rol varsayılanı").
 import { html, mount, icon, toast, busy, personName, confirmDialog } from './ui.js';
 import { api } from './api.js';
@@ -15,21 +15,28 @@ export async function permCard(el) {
   let dirty = false;
   const groups = [...new Set(PAGES.map((p) => p.group))];
 
+  // Listeden seçilen tek kullanıcı düzenlenir; yeni eklenen kullanıcılar listeye kendiliğinden gelir
+  let sel = users[0] ? users[0].username : '';
   function draw() {
     if (!users.length) return mount(el.querySelector('.card-b'), html`<div class="muted small">Site sahibi dışında kullanıcı yok (kullanıcılar Netlify'daki USERS ayarından gelir).</div>`);
+    const u = users.find((x) => x.username === sel) || users[0];
+    sel = u.username;
+    const mine = perms[u.username] || {};
     mount(el.querySelector('.card-b'), html`<div class="stack">
-      <div class="muted small">“Rol varsayılanı” seçili menülerde kullanıcının rolüne göre eski kurallar geçerlidir. Bir menüyü değiştirdiğinizde o kullanıcı için özel ayar başlar; sunucu da her isteği bu ayara göre denetler. Site sahibi (siz) her menüyü düzenleyebilir.</div>
-      <div class="tw" style="max-height:70vh"><table class="t perm-grid"><thead><tr><th>Menü</th>${users.map((u) => html`<th><b>${personName(u.username)}</b><div class="muted xs">${ROLE_LABEL[u.role] || u.role}${perms[u.username] ? ' · özel' : ''}</div></th>`)}</tr></thead><tbody>
-        ${groups.map((g) => html`<tr><td colspan="${users.length + 1}" class="muted xs" style="background:var(--surface-2);font-weight:700">${g}</td></tr>
-          ${PAGES.filter((p) => p.group === g).map((p) => html`<tr><td><b>${p.label}</b></td>${users.map((u) => {
-            const own = perms[u.username] && perms[u.username][p.id];
+      <div class="row wrap" style="gap:10px;align-items:flex-end">
+        <label class="f" style="min-width:260px">Kullanıcı<select class="input" id="permUser">${users.map((x) => html`<option value="${x.username}" ${x.username === sel ? 'selected' : ''}>${personName(x.username)} (${x.username}) · ${ROLE_LABEL[x.role] || x.role}${perms[x.username] ? ' · özel' : ''}</option>`)}</select></label>
+        <div class="row wrap" style="gap:4px"><button class="btn sm ghost" data-all="view">Hepsi görüntüleme</button><button class="btn sm ghost" data-all="edit">Hepsi düzenleme</button><button class="btn sm ghost" data-all="none">Hepsi kapalı</button><button class="btn sm ghost" data-all="">Rol varsayılanına dön</button></div>
+      </div>
+      <div class="muted small">“Rol varsayılanı” seçili menülerde kullanıcının rolüne (${ROLE_LABEL[u.role] || u.role}) göre eski kurallar geçerlidir. Bir menüyü değiştirdiğinizde bu kullanıcı için özel ayar başlar; sunucu da her isteği bu ayara göre denetler. Site sahibi (siz) her menüyü düzenleyebilir.</div>
+      <div class="tw" style="max-height:65vh"><table class="t perm-grid"><thead><tr><th>Menü</th><th>${personName(u.username)} için yetki</th></tr></thead><tbody>
+        ${groups.map((g) => html`<tr><td colspan="2" class="muted xs" style="background:var(--surface-2);font-weight:700">${g}</td></tr>
+          ${PAGES.filter((p) => p.group === g).map((p) => {
+            const own = mine[p.id];
             const def = defaultLevel(u.role, p.id);
-            const lv = own || def;
-            return html`<td><select class="input sm" data-u="${u.username}" data-p="${p.id}" data-lv="${lv}"><option value="" ${own ? '' : 'selected'}>Rol varsayılanı (${LEVEL_LABEL[def]})</option>${LEVELS.map((l) => html`<option value="${l}" ${own === l ? 'selected' : ''}>${LEVEL_LABEL[l]}</option>`)}</select></td>`;
-          })}</tr>`)}`)}
-        <tr><td class="muted xs">Toplu</td>${users.map((u) => html`<td><div class="row" style="gap:4px;flex-wrap:wrap"><button class="btn sm ghost" data-all="${u.username}" data-v="view">Hepsi görüntüleme</button><button class="btn sm ghost" data-all="${u.username}" data-v="edit">Hepsi düzenleme</button><button class="btn sm ghost" data-all="${u.username}" data-v="">Varsayılana dön</button></div></td>`)}</tr>
+            return html`<tr><td><b>${p.label}</b></td><td><select class="input sm" data-u="${u.username}" data-p="${p.id}" style="min-width:230px"><option value="" ${own ? '' : 'selected'}>Rol varsayılanı (${LEVEL_LABEL[def]})</option>${LEVELS.map((l) => html`<option value="${l}" ${own === l ? 'selected' : ''}>${LEVEL_LABEL[l]}</option>`)}</select></td></tr>`;
+          })}`)}
       </tbody></table></div>
-      <div class="row" style="gap:8px"><button class="btn primary" id="permSave" ${dirty ? '' : 'disabled'}>${icon('check')}Yetkileri kaydet</button><span class="muted small">${dirty ? 'Kaydedilmemiş değişiklik var' : ''}</span></div>
+      <div class="row" style="gap:8px"><button class="btn primary" id="permSave" ${dirty ? '' : 'disabled'}>${icon('check')}Yetkileri kaydet</button><span class="muted small">${dirty ? 'Kaydedilmemiş değişiklik var (kaydet tüm kullanıcılardaki değişiklikleri kaydeder)' : ''}</span></div>
     </div>`);
   }
   const set = (u, p, v) => {
@@ -39,6 +46,7 @@ export async function permCard(el) {
     dirty = true;
   };
   el.addEventListener('change', (e) => {
+    if (e.target.id === 'permUser') { sel = e.target.value; draw(); return; }
     const s = e.target.closest('select[data-u]');
     if (!s) return;
     set(s.dataset.u, s.dataset.p, s.value);
@@ -46,7 +54,7 @@ export async function permCard(el) {
   });
   el.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-all]');
-    if (b) { for (const p of PAGES) set(b.dataset.all, p.id, b.dataset.v); draw(); return; }
+    if (b) { for (const p of PAGES) set(sel, p.id, b.dataset.v); draw(); return; }
     if (e.target.closest('#permSave')) {
       // Hiçbir menüyü göremeyen kullanıcı uyarısı
       const blind = users.filter((u) => perms[u.username] && PAGES.every((p) => (perms[u.username][p.id] || defaultLevel(u.role, p.id)) === 'none'));
