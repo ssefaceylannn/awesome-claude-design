@@ -4,6 +4,7 @@ import { api, state, saveSection, invalidateOrders, reloadConfig, fetchOrders } 
 import { isLegacyBackup, convertLegacy } from '../core/legacy.js';
 import { refreshBadges } from '../app.js';
 import { DEFAULT_NOISE } from '../shared/matcher.js';
+import { permCard } from '../core/permcard.js';
 
 /** Şifremi değiştir: her kullanıcı kendi şifresini değiştirebilir */
 function passwordCard() {
@@ -61,6 +62,7 @@ export default async function settingsPage(ctx) {
         </form>
       </div></div>
     </div>
+    <div id="perms"></div>
     ${passwordCard()}
     <div class="card"><div class="card-h"><h2>Yedekleme</h2><span class="sub">Tüm veriler Netlify Blobs'ta saklanır; ek güvence için düzenli yedek alın</span></div><div class="card-b stack">
       <div class="row wrap">
@@ -77,6 +79,7 @@ export default async function settingsPage(ctx) {
   </div>`);
   const $ = (q) => ctx.el.querySelector(q);
   wirePassword(ctx.el);
+  permCard(ctx.el.querySelector('#perms'));
 
   $('#gen').addEventListener('submit', async (e) => {
     e.preventDefault();

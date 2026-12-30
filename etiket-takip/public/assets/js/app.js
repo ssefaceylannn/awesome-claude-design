@@ -1,6 +1,7 @@
 // Uygulama kabuğu: kenar menü, üst bar, yönlendirici.
 import { html, mount, icon, esc, toast, $, personName, initials } from './core/ui.js';
-import { api, boot, state, can } from './core/api.js';
+import { api, boot, state, levelOf } from './core/api.js';
+import { PAGES, HIDDEN_PAGES } from './shared/pages.js';
 import { isArchiveOnly } from './shared/matcher.js';
 import { brandResolved } from './shared/calc.js';
 import { mountProductSearch } from './core/search.js';
@@ -10,31 +11,9 @@ import { startResendReminder } from './core/reminder.js';
 // istenir, böylece yayından sonra tarayıcı önbelleğindeki eski sayfa kodu kullanılmaz.
 const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
 
-const NAV = [
-  { group: 'Operasyon', items: [
-    { id: 'dashboard', label: 'Genel Bakış', icon: 'dashboard' },
-    { id: 'upload', label: 'Etiket Yükle', icon: 'upload', role: 'personel' },
-    { id: 'resend', label: 'Yeniden Gönderim', icon: 'refresh', role: 'personel' },
-    { id: 'production', label: 'Üretim Listesi', icon: 'factory' },
-    { id: 'stock', label: 'Stok Kontrol', icon: 'box' },
-    { id: 'combos', label: 'Kombinasyon Analizi', icon: 'copy' },
-    { id: 'karma', label: 'Etiket Ayıklama', icon: 'split', role: 'personel' },
-    { id: 'orders', label: 'Siparişler', icon: 'receipt' },
-    { id: 'calendar', label: 'Günlük Arşiv', icon: 'calendar' },
-    { id: 'scan', label: 'Barkod Kontrol', icon: 'scan', role: 'personel' },
-  ] },
-  { group: 'Katalog & Kurallar', items: [
-    { id: 'stores', label: 'Mağazalar', icon: 'store' },
-    { id: 'products', label: 'Ürünler & Sıra', icon: 'box' },
-    { id: 'matching', label: 'Ürün Eşleştirme', icon: 'link' },
-    { id: 'campaigns', label: 'Kampanyalar', icon: 'tag' },
-  ] },
-  { group: 'Sistem', items: [
-    { id: 'settings', label: 'Ayarlar & Kayıtlar', icon: 'settings' },
-  ] },
-];
-// Menüde görünmeyen sayfalar
-const HIDDEN = [{ id: 'product', label: 'Ürün' }, { id: 'dispatch', label: 'Günlük Dağıtım', role: 'personel' }]; // dağıtım: menüden kaldırıldı, adresle açılır
+// Menü: sayfa listesi shared/pages.js'te (sunucudaki yetki kontrolüyle aynı liste)
+const NAV = [...new Set(PAGES.map((p) => p.group))].map((group) => ({ group, items: PAGES.filter((p) => p.group === group) }));
+const HIDDEN = HIDDEN_PAGES;
 const ROLE_LABEL = { admin: 'Yönetici', personel: 'Personel', izleyici: 'İzleyici' };
 const pages = {};
 let cleanup = null;
@@ -46,7 +25,7 @@ function sidebar() {
     <div class="brandmark"><div class="logo">${icon('scan')}</div>
       <div><b>Etiket Takip</b><small>Sipariş & Üretim Planlama</small></div></div>
     <nav class="nav">${NAV.map((g) => {
-      const items = g.items.filter((i) => !i.role || can(i.role));
+      const items = g.items.filter((i) => levelOf(i.id) !== 'none');
       return items.length ? html`<div class="nav-group"><span>${g.group}</span>${items.map((i) => html`<a href="#/${i.id}" data-id="${i.id}" title="${i.label}">${icon(i.icon)}<span>${i.label}</span><span class="count hidden" data-count="${i.id}"></span></a>`)}</div>` : '';
     })}</nav>
     <button class="nav-toggle" id="navToggle" type="button">${icon('chevL')}<span>Menüyü daralt</span></button>
@@ -99,16 +78,21 @@ async function route() {
   const { id, params } = parseHash();
   const item = [...NAV.flatMap((g) => g.items), ...HIDDEN].find((i) => i.id === id);
   if (!item) return navigate('dashboard');
-  if (item.role && !can(item.role)) { toast('Bu sayfaya erişim yetkiniz yok', 'err'); return navigate('dashboard'); }
+  if (levelOf(id) === 'none') {
+    toast('Bu sayfaya erişim yetkiniz yok', 'err');
+    const first = PAGES.find((p) => levelOf(p.id) !== 'none');
+    return first && first.id !== id ? navigate(first.id) : undefined;
+  }
+  state.page = id;
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.id === id));
   $('#app').classList.remove('nav-open');
   if (cleanup) { try { cleanup(); } catch { /* yok */ } cleanup = null; }
   current = id;
   const top = $('#topbar');
   mount(top, html`<button class="btn ghost icon menu-btn" id="menuBtn" aria-label="Menü">${icon('menu')}</button>
-    <div class="title"><h1>${item.label}</h1><small id="pageSub"></small></div><div id="gsearch"></div><div class="actions" id="pageActions"></div>`);
+    <div class="title"><h1>${item.label}${state.me.custom && levelOf(id) === 'view' ? html` <span class="badge" title="Bu sayfada yalnızca görüntüleme yetkiniz var">salt görüntüleme</span>` : ''}</h1><small id="pageSub"></small></div><div id="gsearch"></div><div class="actions" id="pageActions"></div>`);
   $('#menuBtn').addEventListener('click', () => $('#app').classList.add('nav-open'));
-  mountProductSearch($('#gsearch'), (p) => navigate('product', { id: p.id }));
+  mountProductSearch($('#gsearch'), (p) => navigate('product', { id: p.id }), { go: navigate, levelOf });
   // Her sayfa için yeni bir kap: önceki sayfanın olay dinleyicileri taşınmasın
   const old = $('#page');
   const el = old.cloneNode(false);

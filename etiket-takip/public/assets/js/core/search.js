@@ -36,10 +36,39 @@ export function searchProducts(q, products, limit = 8) {
   return out.sort((a, b) => b.score - a.score || a.pos - b.pos).slice(0, limit).map((x) => x.p);
 }
 
-export function mountProductSearch(el, onPick) {
-  mount(el, html`<div class="gsearch">${icon('search')}<input class="input sm" type="search" placeholder="Ürün ara…  ( / )" autocomplete="off" aria-label="Ürün ara"><div class="gs-pop hidden" role="listbox"></div></div>`);
+// Arama seçenekleri: neyin arandığı seçilir, sonuçlar ona göre listelenir (yetkisi olmayan seçenekler gizlenir)
+const SCOPES = [
+  { id: 'product', label: 'Ürünler', page: 'products', ph: 'Ürün ara…' },
+  { id: 'order', label: 'Siparişler', page: 'orders', ph: 'Sipariş no, müşteri, ürün…' },
+  { id: 'brand', label: 'Markalar', page: 'products', ph: 'Marka ara…' },
+  { id: 'category', label: 'Kategoriler', page: 'products', ph: 'Kategori ara…' },
+  { id: 'depo', label: 'Depo stok', page: 'depo', ph: 'Depoda ürün, firma, belge…' },
+  { id: 'envanter', label: 'Ürün envanter', page: 'envanter', ph: 'Envanterde ürün, SKU…' },
+];
+const SCOPE_KEY = 'et-search-scope';
+
+/** Marka/kategori adlarını ürün sayılarıyla birlikte ara */
+function searchGroups(q, products, field) {
+  const map = new Map();
+  for (const p of products) { const v = (p[field] || '').trim(); if (v) map.set(v, (map.get(v) || 0) + 1); }
+  const w = fold(q);
+  return [...map.entries()].filter(([k]) => !w || fold(k).includes(w)).sort((a, b) => (fold(a[0]).startsWith(w) ? 0 : 1) - (fold(b[0]).startsWith(w) ? 0 : 1) || b[1] - a[1]).slice(0, 10).map(([name, count]) => ({ name, count }));
+}
+
+/**
+ * Üst çubuk araması. onPick(ürün) eski davranış (ürün detay sayfası); go(sayfa, parametreler) diğer seçenekler için.
+ * levelOf(sayfa) verilirse yetkisi olmayan seçenekler gizlenir.
+ */
+export function mountProductSearch(el, onPick, { go, levelOf } = {}) {
+  const scopes = SCOPES.filter((x) => !levelOf || levelOf(x.page) !== 'none');
+  let scope = (() => { try { return localStorage.getItem(SCOPE_KEY) || 'product'; } catch { return 'product'; } })();
+  if (!scopes.some((x) => x.id === scope)) scope = scopes[0] ? scopes[0].id : 'product';
+  const cur = () => scopes.find((x) => x.id === scope) || SCOPES[0];
+  mount(el, html`<div class="gsearch">${go && scopes.length > 1 ? html`<select class="gs-scope" aria-label="Arama türü">${scopes.map((x) => html`<option value="${x.id}" ${x.id === scope ? 'selected' : ''}>${x.label}</option>`)}</select>` : icon('search')}<input class="input sm" type="search" placeholder="${cur().ph}  ( / )" autocomplete="off" aria-label="Ara"><div class="gs-pop hidden" role="listbox"></div></div>`);
   const input = el.querySelector('input');
   const pop = el.querySelector('.gs-pop');
+  const sel = el.querySelector('.gs-scope');
+  if (sel) sel.addEventListener('change', () => { scope = sel.value; try { localStorage.setItem(SCOPE_KEY, scope); } catch { /* yok */ } input.placeholder = cur().ph + '  ( / )'; active = 0; input.focus(); draw(); });
   let items = [];
   let active = 0;
   const hl = (text, q) => {
@@ -50,19 +79,46 @@ export function mountProductSearch(el, onPick) {
     const i = w && f.length === t.length ? f.indexOf(w) : -1;
     return i < 0 ? esc(t) : `${esc(t.slice(0, i))}<b>${esc(t.slice(i, i + w.length))}</b>${esc(t.slice(i + w.length))}`;
   };
+  const productRow = (p, i, q, extra = '') => `<div class="gs-i${i === active ? ' on' : ''}" data-i="${i}" role="option"><div class="gs-n">${hl(state.ctx.labelOf(p), q)}${p.active === false ? ' <span class="badge">pasif</span>' : ''}${extra}</div><div class="gs-m">${esc([p.brand, p.sku, p.category].filter(Boolean).join(' · '))}</div></div>`;
   const draw = () => {
     const q = input.value.trim();
     const products = state.config.products;
-    items = q ? searchProducts(q, products) : recent().map((id) => products.find((p) => p.id === id)).filter(Boolean);
+    const s = scope;
+    let head = '';
+    if (s === 'product') {
+      items = (q ? searchProducts(q, products) : recent().map((id) => products.find((p) => p.id === id)).filter(Boolean)).map((p) => ({ kind: 'product', p }));
+      if (!q) head = '<div class="gs-h">Son bakılanlar</div>';
+    } else if (s === 'brand' || s === 'category') {
+      items = searchGroups(q, products, s).map((g) => ({ kind: s, ...g }));
+      if (!q) head = `<div class="gs-h">${s === 'brand' ? 'Markalar' : 'Kategoriler'}</div>`;
+    } else if (s === 'order') {
+      items = q ? [{ kind: 'order', q }, ...searchProducts(q, products, 5).map((p) => ({ kind: 'order', q: state.ctx.labelOf(p), p }))] : [];
+    } else {
+      items = q ? [{ kind: s, q }, ...searchProducts(q, products, 6).map((p) => ({ kind: s, q: p.sku || p.name, p }))] : [];
+    }
     active = Math.min(active, Math.max(0, items.length - 1));
     if (!q && !items.length) { pop.classList.add('hidden'); return; }
-    pop.innerHTML = (!q ? '<div class="gs-h">Son bakılanlar</div>' : '') + (items.length
-      ? items.map((p, i) => `<div class="gs-i${i === active ? ' on' : ''}" data-i="${i}" role="option"><div class="gs-n">${hl(state.ctx.labelOf(p), q)}${p.active === false ? ' <span class="badge">pasif</span>' : ''}</div><div class="gs-m">${esc([p.brand, p.sku, p.category].filter(Boolean).join(' · '))}</div></div>`).join('')
-      : `<div class="gs-empty">“${esc(q)}” ile eşleşen ürün yok</div>`);
+    const where = { order: 'siparişlerde', depo: 'depo stokta', envanter: 'ürün envanterde' };
+    pop.innerHTML = head + (items.length
+      ? items.map((it, i) => {
+        if (it.kind === 'product') return productRow(it.p, i, q);
+        if (it.kind === 'brand' || it.kind === 'category') return `<div class="gs-i${i === active ? ' on' : ''}" data-i="${i}" role="option"><div class="gs-n">${hl(it.name, q)}</div><div class="gs-m">${it.count} ürün</div></div>`;
+        if (!it.p) return `<div class="gs-i${i === active ? ' on' : ''}" data-i="${i}" role="option"><div class="gs-n">“${esc(it.q)}” için ${where[it.kind]} ara</div><div class="gs-m">Enter</div></div>`;
+        return productRow(it.p, i, q, ` <span class="badge">${where[it.kind]}</span>`);
+      }).join('')
+      : `<div class="gs-empty">“${esc(q)}” ile eşleşen sonuç yok</div>`);
     pop.classList.remove('hidden');
   };
   const close = () => pop.classList.add('hidden');
-  const pick = (p) => { if (!p) return; rememberProduct(p.id); input.value = ''; input.blur(); close(); onPick(p); };
+  const pick = (it) => {
+    if (!it) return;
+    input.value = ''; input.blur(); close();
+    if (it.kind === 'product') { rememberProduct(it.p.id); onPick(it.p); return; }
+    if (!go) return;
+    if (it.kind === 'brand' || it.kind === 'category') go(it.kind, { name: it.name });
+    else if (it.kind === 'order') go('orders', { q: it.q });
+    else go(it.kind, { q: it.q });
+  };
   input.addEventListener('input', () => { active = 0; draw(); });
   input.addEventListener('focus', draw);
   input.addEventListener('blur', () => setTimeout(close, 150));

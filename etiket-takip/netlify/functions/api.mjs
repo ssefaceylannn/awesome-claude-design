@@ -4,8 +4,10 @@ import { COOKIE, getSecret, parseUsers, passwordTag, readCookie, safeEqual, sign
 import { del, getJSON, listKeys, pmap, setJSON, update } from '../lib/store.js';
 import { fold, hashStr, isYmd, orderKey } from '../../public/assets/js/shared/text.js';
 import { DEFAULT_NOISE } from '../../public/assets/js/shared/matcher.js';
-import { createContext, computeOrder } from '../../public/assets/js/shared/calc.js';
+import { createContext, computeOrder, aggregate } from '../../public/assets/js/shared/calc.js';
 import { parseCsv } from '../../public/assets/js/shared/csv.js';
+import { resolveLevels, sanitizePerms, PAGES } from '../../public/assets/js/shared/pages.js';
+import { parseSheetTabs, ymdOf } from '../../public/assets/js/shared/inventory.js';
 import { parseStockRows, matchStock, checkStock, stockSnapshot, uploadOrder, DEFAULT_STOCK_TIMES, STOCK_TIME_RANGE } from '../../public/assets/js/shared/stock.js';
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
@@ -319,13 +321,54 @@ async function session(req) {
 
 const need = (user, ...roles) => {
   if (!user) throw new HttpError(401, 'Oturum açmanız gerekiyor');
-  if (roles.length && !roles.includes(user.r)) throw new HttpError(403, 'Bu işlem için yetkiniz yok');
+  if (roles.length && !roles.includes(user.r) && !user.grant) throw new HttpError(403, 'Bu işlem için yetkiniz yok');
 };
 // Site sahibi (Ayarlar sayfasındaki site ayarları, yedek, geri yükleme, işlem geçmişi). Varsayılan: "sefa";
 // Netlify ortam değişkeni SITE_OWNER ile değiştirilebilir.
 const ownerName = () => String(env('SITE_OWNER') || 'sefa').trim().toLocaleLowerCase('tr-TR');
 const isOwner = (user) => !!user && user.u === ownerName();
 const needOwner = (user) => { if (!isOwner(user)) throw new HttpError(403, 'Bu işlemi yalnızca site sahibi yapabilir'); };
+
+// ------------------------------------------------------------------ menü yetkileri (site sahibi düzenler)
+// perms → { kullanıcı: { sayfa: 'none'|'view'|'edit' } }. Kullanıcıya özel kayıt yoksa eski rol kuralları aynen geçerli.
+// Kayıt varsa: istek hangi sayfaya aitse o sayfadaki seviye karar verir (sayfalardan biri yeterli).
+const WRITE_PAGES = [
+  [/^import$/, ['upload', 'resend']],
+  [/^config\/products$/, ['products']],
+  [/^config\/aliases$/, ['matching', 'products']],
+  [/^config\/(campaigns|campaignTemplates)$/, ['campaigns', 'products']],
+  [/^config\/stores$/, ['stores', 'settings']],
+  [/^config\/settings$/, ['settings', 'products', 'stock']],
+  [/^config\/karma$/, ['karma']],
+  [/^(locks|assign)$/, ['combos']],
+  [/^check$/, ['orders', 'scan', 'calendar']],
+  [/^(order|orders\/delete)$/, ['orders', 'resend', 'calendar']],
+  [/^(batches\/delete|batch|dispatch)$/, ['upload']],
+  [/^panel\//, ['panel']],
+  [/^resend\/done$/, ['resend']],
+  [/^inv\/depo/, ['depo']],
+  [/^inv\/envanter/, ['envanter']],
+];
+const READ_PAGES = [
+  [/^stock/, ['stock']],
+  [/^panel\//, ['panel']],
+  [/^inv\/depo/, ['depo']],
+  [/^inv\/envanter/, ['envanter']],
+  [/^(dispatch|batches|batch\/refs)$/, ['upload']],
+];
+const pagesFor = (list, path) => { const x = list.find(([re]) => re.test(path)); return x ? x[1] : null; };
+async function applyPerms(user, path, m) {
+  const perms = await getJSON('perms', {});
+  user.levels = resolveLevels(user.u, user.r, isOwner(user), perms);
+  user.custom = !isOwner(user) && !!perms[user.u];
+  if (!user.custom || path === 'password' || path === 'me') return;
+  const write = m !== 'GET' && m !== 'HEAD';
+  const pages = pagesFor(write ? WRITE_PAGES : READ_PAGES, path);
+  if (!pages) return;
+  const ok = pages.some((p) => (write ? user.levels[p] === 'edit' : user.levels[p] !== 'none'));
+  if (!ok) throw new HttpError(403, write ? 'Bu sayfada düzenleme yetkiniz yok' : 'Bu sayfaya erişim yetkiniz yok');
+  user.grant = true; // sayfa seviyesi izin veriyorsa rol kontrolleri bu isteği engellemez (site sahibi işlemleri hariç)
+}
 
 async function body(req) {
   const ct = req.headers.get('content-type') || '';
@@ -689,6 +732,127 @@ async function fetchSheetCsv(ref) {
   return csv;
 }
 
+// ------------------------------------------------------------------ depo / ürün envanter (Google tabloları, yalnızca okuma)
+// depo: kendi tablosu (varsayılan aşağıdaki); envanter: Sipariş Stok Kontrol'ün tablosu. Tablolara hiçbir şey yazılmaz.
+// Elle girilen giriş/çıkış kayıtları sitede tutulur (invmoves/<tür>) ve raporlarda tablo hareketleriyle birlikte gösterilir.
+const INV_KINDS = ['depo', 'envanter'];
+// Varsayılan: tablodaki tüm sayfalar okunur; sayfa listesi alınamazsa linkteki sayfa (gid) okunur
+const DEFAULT_DEPO = { id: '1Huda8pa_z9zwuN0ivqb5-5GNSUHn4BJQQ1Vx5lTX-Cs', tabs: [], fallback: [{ name: '', gid: '1425862697' }] };
+const MAX_INV_MOVES = 30000;
+async function invConfig(kind) {
+  const saved = await getJSON(`inv/cfg/${kind}`);
+  if (kind === 'depo') {
+    const c = { ...DEFAULT_DEPO, ...(saved || {}) };
+    return { ...c, fallback: c.id === DEFAULT_DEPO.id ? DEFAULT_DEPO.fallback : [] };
+  }
+  const st = (await getConfig()).settings.stockSheet;
+  return { id: st && st.id ? st.id : '', tabs: [], ...(saved || {}), ...(st && st.id ? { id: st.id } : {}) };
+}
+const gidOk = (g) => /^\d{1,12}$/.test(String(g));
+async function invFetchTab(id, tab) {
+  const q = tab.gid != null && gidOk(tab.gid) ? `gid=${tab.gid}` : `sheet=${encodeURIComponent(tab.name || '')}`;
+  const src = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&headers=0&${q}`;
+  let r;
+  try { r = await fetch(src, { redirect: 'follow', signal: AbortSignal.timeout(20000) }); } catch { throw new HttpError(502, 'Google E-Tablolar’a ulaşılamadı, biraz sonra tekrar deneyin'); }
+  const type = r.headers.get('content-type') || '';
+  if (!r.ok || /text\/html/i.test(type)) throw new HttpError(502, 'Tablo okunamadı: “Bağlantıya sahip olan herkes görüntüleyebilir” olarak paylaşıldığından emin olun');
+  const csv = await r.text();
+  if (csv.length > 4_500_000) throw new HttpError(502, `“${tab.name || tab.gid}” sayfası çok büyük (4,5 MB üstü)`);
+  return csv;
+}
+async function invListTabs(id) {
+  try {
+    const r = await fetch(`https://docs.google.com/spreadsheets/d/${id}/htmlview`, { redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return [];
+    return parseSheetTabs(await r.text()).slice(0, 60);
+  } catch { return []; }
+}
+function cleanMove(b, user) {
+  const type = ['in', 'out', 'adjust'].includes(b.type) ? b.type : null;
+  if (!type) throw new HttpError(400, 'İşlem türü giriş, çıkış ya da sayım düzeltme olmalı');
+  const date = ymdOf(b.date);
+  if (!date) throw new HttpError(400, 'Geçerli bir tarih girin');
+  const qty = Number(b.qty);
+  if (!Number.isFinite(qty) || qty === 0 || Math.abs(qty) > 1e9) throw new HttpError(400, 'Miktar sıfırdan farklı bir sayı olmalı');
+  if (type !== 'adjust' && qty < 0) throw new HttpError(400, 'Giriş/çıkış miktarı pozitif olmalı');
+  const sku = str(b.sku, 60), name = str(b.name, 160);
+  if (!sku && !name) throw new HttpError(400, 'Ürün (SKU ya da ad) gerekli');
+  return { type, date, qty: Math.round(qty * 1000) / 1000, sku, name, brand: str(b.brand, 60), category: str(b.category, 60), party: str(b.party, 120), doc: str(b.doc, 80), note: str(b.note, 500), by: user.u };
+}
+async function invRoute(path, m, url, req, user) {
+  const [, kind, ...rest] = path.split('/');
+  if (!INV_KINDS.includes(kind)) throw new HttpError(404, 'Bilinmeyen envanter');
+  const sub = rest.join('/');
+  const isEditor = () => need(user, 'admin', 'personel'); // giriş/çıkış kaydı
+  const isConfigEditor = () => need(user, 'admin'); // tablo ayarı
+  if (sub === 'config' && m === 'GET') {
+    const cfg = await invConfig(kind);
+    const found = cfg.id ? await invListTabs(cfg.id) : [];
+    return json({ ...cfg, found, kind });
+  }
+  if (sub === 'config' && m === 'PUT') {
+    isConfigEditor();
+    const b = await body(req);
+    const cur = await invConfig(kind);
+    const next = { ...cur };
+    if (kind === 'depo' && b.id != null) {
+      const ref = sheetRef({ id: b.id });
+      if (!ref) throw new HttpError(400, 'Tablo bağlantısı geçersiz');
+      next.id = ref.id;
+    }
+    if (Array.isArray(b.tabs)) next.tabs = b.tabs.slice(0, 30).map((t) => ({ name: str(t && t.name, 100), gid: t && gidOk(t.gid) ? String(t.gid) : null })).filter((t) => t.name || t.gid);
+    await setJSON(`inv/cfg/${kind}`, kind === 'depo' ? { id: next.id, tabs: next.tabs } : { tabs: next.tabs });
+    await audit(user, `${kind === 'depo' ? 'depo' : 'envanter'} tablo ayarı`, next.tabs.map((t) => t.name || 'gid ' + t.gid).join(', '));
+    return json({ ok: true, ...next });
+  }
+  if (sub === 'tab' && m === 'GET') {
+    const cfg = await invConfig(kind);
+    if (!cfg.id) throw new HttpError(400, kind === 'envanter' ? 'Önce Sipariş Stok Kontrol sayfasında tablo bağlantısını kaydedin' : 'Tablo bağlantısı yok');
+    const gid = url.searchParams.get('gid'), name = url.searchParams.get('name');
+    const tab = gid && gidOk(gid) ? { gid, name: name || '' } : { name: str(name, 100) };
+    if (!tab.gid && !tab.name) throw new HttpError(400, 'Sayfa seçin');
+    return json({ csv: await invFetchTab(cfg.id, tab), fetchedAt: nowIso() });
+  }
+  if (sub === 'moves' && m === 'GET') return json({ moves: await getJSON(`invmoves/${kind}`, []) });
+  if (sub === 'moves' && m === 'POST') {
+    isEditor();
+    const b = await body(req);
+    const list = (Array.isArray(b.moves) ? b.moves : [b.move]).filter(Boolean).slice(0, 500);
+    if (!list.length) throw new HttpError(400, 'Kayıt yok');
+    const clean = list.map((x) => ({ ...cleanMove(x, user), id: x.id && id(x.id) ? x.id : null }));
+    const at = nowIso();
+    let added = 0, edited = 0;
+    const saved = await update(`invmoves/${kind}`, (cur) => {
+      added = 0; edited = 0; // yeniden denemede baştan say
+      const arr = Array.isArray(cur) ? cur.slice() : [];
+      for (const c of clean) {
+        const i = c.id ? arr.findIndex((x) => x.id === c.id) : -1;
+        if (i >= 0) { arr[i] = { ...arr[i], ...c, id: arr[i].id, by: arr[i].by, at: arr[i].at, editedBy: user.u, editedAt: at }; edited++; }
+        else { arr.push({ ...c, id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), at }); added++; }
+      }
+      if (arr.length > MAX_INV_MOVES) throw new HttpError(400, `En fazla ${MAX_INV_MOVES} kayıt saklanabilir`);
+      return arr;
+    }, []);
+    await audit(user, `${kind} giriş/çıkış kaydı`, `${added ? added + ' eklendi' : ''}${added && edited ? ', ' : ''}${edited ? edited + ' düzeltildi' : ''}: ${clean.slice(0, 5).map((c) => `${c.name || c.sku} ${c.type === 'out' ? '-' : c.type === 'in' ? '+' : '±'}${c.qty}`).join(', ')}${clean.length > 5 ? ' …' : ''}`);
+    return json({ ok: true, added, edited, moves: saved });
+  }
+  if (sub === 'moves' && m === 'DELETE') {
+    isEditor();
+    const ids = String(url.searchParams.get('ids') || '').split(',').filter((x) => id(x)).slice(0, 500);
+    if (!ids.length) throw new HttpError(400, 'Kayıt seçin');
+    const set = new Set(ids);
+    let removed = [];
+    const saved = await update(`invmoves/${kind}`, (cur) => {
+      const arr = Array.isArray(cur) ? cur : [];
+      removed = arr.filter((x) => set.has(x.id));
+      return arr.filter((x) => !set.has(x.id));
+    }, []);
+    await audit(user, `${kind} giriş/çıkış kaydı silindi`, removed.slice(0, 5).map((c) => `${c.date} ${c.name || c.sku} ${c.qty}`).join(', ') + (removed.length > 5 ? ' …' : ''));
+    return json({ ok: true, removed: removed.length, moves: saved });
+  }
+  throw new HttpError(404, 'Bulunamadı');
+}
+
 async function getStock(user) {
   const ref = (await getConfig()).settings.stockSheet;
   if (!ref || !ref.id) return json({ configured: false });
@@ -730,6 +894,89 @@ async function recordStock(items, by, src) {
  * içinde kalan, bugün henüz yapılmamış kontrol varsa: tabloyu okur, günün siparişleriyle karşılaştırır ve
  * özeti stockrun/<gün> kaydına yazar. Tabloya hiçbir şey yazılmaz, stok düşülmez.
  */
+// ------------------------------------------------------------------ üretim paneli (Google E-Tablolar, Apps Script)
+// Site her akşam 21:00'de günün üretim listesini (etiket + kampanya, SKU'ya göre) tablodaki Apps Script'e gönderir.
+// Cumartesi → Cuma; Pazar siparişleri Pazartesi'ye eklenir (tablodaki formül Pazar/Pazartesi'ye böler).
+// Cuma gönderiminden sonra haftanın TOPLAM'ı HAFTALIK VERİ'deki sıradaki haftaya aktarılır.
+const PANEL_DAYS = ['Cumartesi', 'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma'];
+/** Gün (0 = Pazar) → tablodaki gün; haftanın Cumartesi'si */
+const trDow = (ymd) => new Date(ymd + 'T12:00:00Z').getUTCDay();
+const panelWeekStart = (ymd) => addDays(ymd, -((trDow(ymd) + 1) % 7));
+const panelDayOf = (ymd) => PANEL_DAYS[(trDow(ymd) + 1) % 7];
+const dmy = (ymd) => ymd.split('-').reverse().join('.');
+/** Tablodaki bir gün sütununa giden tarihler: Pazartesi = Pazar + Pazartesi */
+function panelDates(weekStart, day) {
+  const i = PANEL_DAYS.indexOf(day);
+  if (i < 0) throw new HttpError(400, 'Geçersiz gün');
+  if (day === 'Pazar' || day === 'Pazartesi') return [addDays(weekStart, 1), addDays(weekStart, 2)];
+  return [addDays(weekStart, i)];
+}
+/** Günlerin üretim listesi: SKU → adet (etiket + kampanya); SKU'su olmayan ürünler ayrıca */
+async function panelValues(dates) {
+  const config = await getConfig();
+  const ctx = createContext(config);
+  const days = await pmap(dates, 4, (d) => getJSON(`day/${d}`));
+  const orders = days.filter(Boolean).flatMap((d) => d.orders).filter((o) => !o.summary || (o.items || []).length);
+  const R = aggregate(orders, ctx);
+  const values = {}, rows = [], noSku = [];
+  for (const p of config.products) {
+    const a = R.products.get(p.id);
+    const qty = a ? a.labelUnits + a.campaignUnits : 0;
+    const sku = String(p.sku || '').trim().toUpperCase();
+    if (!sku) { if (qty) noSku.push({ name: p.name, qty }); continue; }
+    values[sku] = (values[sku] || 0) + qty;
+    rows.push({ sku, name: p.name, qty });
+  }
+  return { values, rows, noSku, orders: R.orders };
+}
+async function panelPost(body) {
+  const cfg = await getJSON('secret/panel');
+  if (!cfg || !cfg.url || !cfg.secret) throw new HttpError(400, 'Tablo bağlantısı kurulmadı (Tablo Senkron → Kurulum)');
+  let r;
+  try {
+    r = await fetch(cfg.url, { method: 'POST', redirect: 'follow', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, secret: cfg.secret }), signal: AbortSignal.timeout(60000) });
+  } catch (e) { throw new HttpError(502, 'Tabloya ulaşılamadı: ' + (e.message || e)); }
+  const text = await r.text();
+  let j;
+  try { j = JSON.parse(text); } catch { throw new HttpError(502, 'Tablodan beklenmeyen cevap geldi (Apps Script dağıtımı "Herkes" erişimli mi?)'); }
+  if (!j.ok) throw new HttpError(502, 'Tablo: ' + (j.error || 'hata'));
+  return j;
+}
+async function panelLog(entry) {
+  await update('panel/log', (cur) => [{ at: nowIso(), ...entry }, ...(Array.isArray(cur) ? cur : [])].slice(0, 120), []).catch(() => {});
+}
+async function panelSyncDay(weekStart, day, by) {
+  const dates = panelDates(weekStart, day);
+  const v = await panelValues(dates);
+  const r = await panelPost({ action: 'day', day, values: v.values, newWeek: day === 'Cumartesi', rangeLabel: `${dmy(weekStart)} ${dmy(addDays(weekStart, 6))}` });
+  await panelLog({ kind: 'day', weekStart, day, dates, by, ok: true, written: r.written, notInSheet: r.notInSheet || [], noSku: v.noSku.length, total: Object.values(v.values).reduce((a, b) => a + b, 0) });
+  return { ...r, dates, noSku: v.noSku };
+}
+async function panelSyncWeek(weekStart, by) {
+  const r = await panelPost({ action: 'week' });
+  const rec = { weekStart, weekEnd: addDays(weekStart, 6), week: r.week, red: r.red, at: nowIso(), by };
+  await setJSON('meta/panel-week', rec);
+  await panelLog({ kind: 'week', weekStart, by, ok: true, week: r.week, red: r.red });
+  return { ...r, ...rec };
+}
+/** Zamanlanmış: her gün 21:00 (Türkiye). Pazar atlanır (Pazartesi'ye eklenir). Cuma: hafta toplamı da aktarılır. */
+export async function runPanelDaily(now = new Date()) {
+  const today = new Date(now.getTime() + 3 * 3600e3).toISOString().slice(0, 10);
+  const cfg = await getJSON('secret/panel');
+  if (!cfg || !cfg.url) return { skipped: 'bağlantı yok' };
+  const day = panelDayOf(today);
+  if (day === 'Pazar') return { skipped: 'Pazar (Pazartesi ile gönderilir)' };
+  const ws = panelWeekStart(today);
+  try {
+    const r = await panelSyncDay(ws, day, 'otomatik');
+    if (day === 'Cuma') await panelSyncWeek(ws, 'otomatik');
+    return { ok: true, day, written: r.written };
+  } catch (e) {
+    await panelLog({ kind: day === 'Cuma' ? 'day+week' : 'day', weekStart: ws, day, by: 'otomatik', ok: false, error: String(e.message || e).slice(0, 300) });
+    return { ok: false, error: e.message };
+  }
+}
+
 export async function runDueStockChecks(now = new Date()) {
   const tr = new Date(now.getTime() + 3 * 3600e3);
   const date = tr.toISOString().slice(0, 10);
@@ -866,11 +1113,28 @@ export default async (req) => {
     need(user);
     // Kendi şifresini değiştir (her rol). Netlify'daki USERS değişmez; yeni şifre sitede şifrelenmiş olarak saklanır.
     if (path === 'password' && m === 'POST') return await changePassword(req, user);
+    await applyPerms(user, path, m);
     if (m !== 'GET') need(user, 'admin', 'personel');
+
+    // Menü yetkileri (yalnızca site sahibi görür/düzenler)
+    if (path === 'perms' && m === 'GET') {
+      needOwner(user);
+      const users = parseUsers(env('USERS')).map((x) => ({ username: x.username, role: x.role, owner: x.username === ownerName() }));
+      return json({ users, perms: await getJSON('perms', {}), pages: PAGES.map((p) => p.id) });
+    }
+    if (path === 'perms' && m === 'PUT') {
+      needOwner(user);
+      const b = await body(req);
+      const names = parseUsers(env('USERS')).map((x) => x.username).filter((x) => x !== ownerName());
+      const clean = sanitizePerms(b.perms, names);
+      await setJSON('perms', clean);
+      await audit(user, 'menü yetkileri', Object.keys(clean).length ? `özel yetkili kullanıcılar: ${Object.keys(clean).join(', ')}` : 'tüm kullanıcılar rol varsayılanında');
+      return json({ ok: true, perms: clean });
+    }
 
     if (path === 'me' && m === 'GET') {
       const secretSet = !!(env('AUTH_SECRET') && env('AUTH_SECRET').length >= 16);
-      return json({ user: { username: user.u, role: user.r, owner: isOwner(user) }, warnings: secretSet ? [] : ['AUTH_SECRET tanımlı değil'] });
+      return json({ user: { username: user.u, role: user.r, owner: isOwner(user), levels: user.levels, custom: user.custom }, warnings: secretSet ? [] : ['AUTH_SECRET tanımlı değil'] });
     }
 
     if (path === 'config' && m === 'GET') return json({ config: await getConfig() });
@@ -908,6 +1172,58 @@ export default async (req) => {
     if (path === 'orders' && m === 'GET') return await getOrders(url);
     // Stok kontrolü: tablonun KALAN sayfasını CSV olarak okur (yalnızca okuma; tabloya hiçbir şey yazılmaz)
     if (path === 'stock' && m === 'GET') return await getStock(user);
+    // ---------------------------------------------------------------- depo / ürün envanter
+    if (path.startsWith('inv/')) return await invRoute(path, m, url, req, user);
+    // ---------------------------------------------------------------- üretim paneli (Google E-Tablolar)
+    if (path.startsWith('panel/')) {
+      need(user, 'admin');
+      if (path === 'panel/setup' && m === 'GET') {
+        needOwner(user);
+        let cfg = await getJSON('secret/panel', {});
+        if (!cfg.secret) { cfg = { ...cfg, secret: Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, '0')).join('') }; await setJSON('secret/panel', cfg); }
+        return json({ url: cfg.url || '', secret: cfg.secret, sheetUrl: cfg.sheetUrl || '' });
+      }
+      if (path === 'panel/setup' && m === 'PUT') {
+        needOwner(user);
+        const b = await body(req);
+        const url = str(b.url, 300);
+        if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) throw new HttpError(400, 'Apps Script web uygulaması adresi https://script.google.com/macros/s/…/exec biçiminde olmalı');
+        const sheetUrl = str(b.sheetUrl, 300);
+        if (sheetUrl && !/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+/.test(sheetUrl)) throw new HttpError(400, 'Tablo bağlantısı geçersiz');
+        const cur = await getJSON('secret/panel', {});
+        await setJSON('secret/panel', { ...cur, url, sheetUrl });
+        await audit(user, 'tablo senkron kurulumu', url ? 'Apps Script adresi kaydedildi' : 'adres silindi');
+        return json({ ok: true });
+      }
+      if (path === 'panel/ping' && m === 'POST') return json(await panelPost({ action: 'ping' }));
+      if (path === 'panel/read' && m === 'GET') return json(await panelPost({ action: 'read' }));
+      if (path === 'panel/status' && m === 'GET') {
+        const cfg = await getJSON('secret/panel', {});
+        return json({ configured: !!(cfg.url && cfg.secret), sheetUrl: cfg.sheetUrl || '', log: await getJSON('panel/log', []), week: await getJSON('meta/panel-week'), ack: await getJSON('meta/panel-week-ack'), today: todayTR(), weekStart: panelWeekStart(todayTR()) });
+      }
+      if (path === 'panel/preview' && m === 'GET') {
+        const ws = url.searchParams.get('week'), day = url.searchParams.get('day');
+        if (!isYmd(ws) || panelDayOf(ws) !== 'Cumartesi') throw new HttpError(400, 'Hafta Cumartesi ile başlamalı');
+        const dates = panelDates(ws, day);
+        return json({ dates, ...(await panelValues(dates)) });
+      }
+      if (path === 'panel/sync' && m === 'POST') {
+        const b = await body(req);
+        if (!isYmd(b.week) || panelDayOf(b.week) !== 'Cumartesi') throw new HttpError(400, 'Hafta Cumartesi ile başlamalı');
+        try { return json(await panelSyncDay(b.week, String(b.day), user.u)); }
+        catch (e) { await panelLog({ kind: 'day', weekStart: b.week, day: b.day, by: user.u, ok: false, error: String(e.message).slice(0, 300) }); throw e; }
+      }
+      if (path === 'panel/week' && m === 'POST') {
+        const b = await body(req);
+        const ws = isYmd(b.week) ? b.week : panelWeekStart(todayTR());
+        try { return json(await panelSyncWeek(ws, user.u)); }
+        catch (e) { await panelLog({ kind: 'week', weekStart: ws, by: user.u, ok: false, error: String(e.message).slice(0, 300) }); throw e; }
+      }
+      if (path === 'panel/ack' && m === 'POST') {
+        await setJSON('meta/panel-week-ack', { at: nowIso(), by: user.u });
+        return json({ ok: true });
+      }
+    }
     if (path === 'stock/history' && m === 'GET') {
       const date = url.searchParams.get('date');
       if (!isYmd(date)) throw new HttpError(400, 'Geçersiz tarih');

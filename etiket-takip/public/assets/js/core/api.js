@@ -32,7 +32,21 @@ export const state = {
 };
 
 const ROLE_RANK = { izleyici: 0, personel: 1, admin: 2 };
-export const can = (role) => state.me && ROLE_RANK[state.me.role] >= ROLE_RANK[role];
+/**
+ * Rol kontrolü. Site sahibi kullanıcıya özel menü yetkisi verdiyse (state.me.custom) açık sayfadaki seviye geçerlidir:
+ * "Düzenleme" → sayfadaki tüm işlemler açık, "Görüntüleme" → yalnızca görüntüleme.
+ */
+export const can = (role) => {
+  if (!state.me) return false;
+  if (state.me.custom && state.page && state.me.levels) {
+    const lv = state.me.levels[state.page];
+    if (lv === 'edit') return true;
+    return role === 'izleyici';
+  }
+  return ROLE_RANK[state.me.role] >= ROLE_RANK[role];
+};
+/** Sayfa seviyesi: 'none' | 'view' | 'edit' */
+export const levelOf = (pageId) => (state.me && state.me.levels ? state.me.levels[pageId] || 'none' : 'none');
 export const isAdmin = () => can('admin');
 
 function setConfig(cfg) {

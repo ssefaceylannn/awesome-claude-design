@@ -1,7 +1,7 @@
 // Yeniden gönderim hatırlatması: son kontrolün (etiket kaydı ya da "Kontrol ettim") üzerinden 2 gün geçince
 // sağ altta kart, menüde rozet, Genel Bakış'ta uyarı ve izin verildiyse tarayıcı bildirimi. Kayıt herkes için ortak.
 import { html, mount, icon, personName, toast, trDateTime } from './ui.js';
-import { api, can } from './api.js';
+import { api, levelOf } from './api.js';
 
 const SNOOZE = 'et-resend-snooze';
 const NOTIFIED = 'et-resend-notified';
@@ -33,7 +33,7 @@ export const lastText = (s) => (s && s.lastDone ? `${ago(s.lastDone)} (${trDateT
 export const resendState = () => st;
 
 export async function refreshResendReminder() {
-  if (!can('personel')) return null;
+  if (levelOf('resend') === 'none') return null;
   try {
     const r = await api.get('resend/reminder');
     // Güne göre: son kontrol günü + 2 gün olan sabah, site ilk açıldığında uyarı çıkar (saati beklemez)
@@ -58,7 +58,7 @@ function draw() {
   const onResendPage = location.hash.startsWith('#/resend');
   if (!st || !st.due || snoozed || onResendPage) { if (card) { card.remove(); card = null; } return; }
   notifyOnce();
-  if (!card) { card = document.createElement('div'); card.className = 'remind'; card.setAttribute('role', 'alert'); document.body.appendChild(card); }
+  if (!card) { card = document.createElement('div'); card.className = 'remind'; card.setAttribute('role', 'alert'); stack().appendChild(card); }
   const canNotify = 'Notification' in window && Notification.permission === 'default';
   mount(card, html`
     <button class="remind-x" data-r="later" aria-label="Sonra hatırlat" title="4 saat sonra hatırlat">${icon('x')}</button>
@@ -83,9 +83,54 @@ function notifyOnce() {
   } catch { /* bazı tarayıcılarda yalnızca service worker ile */ }
 }
 
+/** Sağ alttaki kartların ortak kabı (birden çok hatırlatma üst üste dizilir) */
+function stack() {
+  let s = document.querySelector('.remind-stack');
+  if (!s) { s = document.createElement('div'); s.className = 'remind-stack'; document.body.appendChild(s); }
+  return s;
+}
+
+// ------------------------------------------------------------------ tablo senkron: "haftalık liste bitti" + hata
+let pst = null, pcard = null;
+export async function refreshPanelReminder() {
+  if (levelOf('panel') === 'none') return null;
+  try { pst = await api.get('panel/status'); } catch { return pst; }
+  drawPanel();
+  return pst;
+}
+function drawPanel() {
+  if (!pst || !pst.configured) { if (pcard) { pcard.remove(); pcard = null; } return; }
+  const done = pst.week && (!pst.ack || pst.ack.at < pst.week.at);
+  const auto = (pst.log || []).find((l) => l.by === 'otomatik');
+  const failed = auto && !auto.ok && (!pst.ack || pst.ack.at < auto.at);
+  const onPanel = location.hash.startsWith('#/panel');
+  if ((!done && !failed) || (onPanel && !done)) { if (pcard) { pcard.remove(); pcard = null; } return; }
+  if (!pcard) { pcard = document.createElement('div'); pcard.className = 'remind'; pcard.setAttribute('role', 'alert'); stack().appendChild(pcard); }
+  const dm = (ymd) => ymd.split('-').reverse().join('.');
+  mount(pcard, failed ? html`
+    <div class="remind-h">${icon('alert')}<b>Tablo senkronu başarısız</b></div>
+    <div class="remind-s">${dm(auto.at.slice(0, 10))} 21:00 otomatik gönderim yapılamadı: ${auto.error}</div>
+    <div class="remind-b"><button class="btn sm primary" data-p="go">${icon('sheet')}Tablo Senkron'a git</button><button class="btn sm ghost" data-p="ack">Gördüm</button></div>` : html`
+    <div class="remind-h">${icon('check')}<b>Haftalık liste bitti</b></div>
+    <div class="remind-s">${dm(pst.week.weekStart)} – ${dm(pst.week.weekEnd)} haftası tamamlandı; TOPLAM ${pst.week.week}. haftaya aktarıldı. Tabloyu indirebilirsiniz.</div>
+    <div class="remind-b">${pst.sheetUrl ? html`<a class="btn sm primary" href="${pst.sheetUrl}" target="_blank" rel="noopener noreferrer">${icon('sheet')}Tabloyu aç</a>` : ''}<button class="btn sm" data-p="ack">${icon('check')}İndirdim</button><button class="btn sm ghost" data-p="go">Ayrıntı</button></div>`);
+}
+
 /** Uygulama açılışında bir kez çağrılır */
 export function startResendReminder({ go, badge }) {
-  if (!can('personel')) return;
+  if (levelOf('panel') !== 'none') {
+    document.addEventListener('click', async (e) => {
+      const b = e.target.closest('.remind [data-p]');
+      if (!b) return;
+      e.preventDefault();
+      if (b.dataset.p === 'go') { go('panel'); return; }
+      try { await api.post('panel/ack'); await refreshPanelReminder(); toast('Kaydedildi', 'ok'); } catch (err) { toast(err.message, 'err'); }
+    });
+    window.addEventListener('hashchange', () => drawPanel());
+    setInterval(refreshPanelReminder, 30 * 60e3);
+    refreshPanelReminder();
+  }
+  if (levelOf('resend') === 'none') return;
   navigate = go; onBadge = badge;
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('.remind [data-r]');

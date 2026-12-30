@@ -1,9 +1,10 @@
 // CSV okuyucu (tarayıcı ve sunucu ortak): ; , veya sekme ayraçlı, tırnaklı alanlar
 /** CSV (; , veya sekme ile ayrılmış, tırnaklı alanlar) → satır dizileri */
-export function parseCsv(text) {
+export function parseCsv(text, forceDelim) {
   const t = String(text || '').replace(/^\uFEFF/, '');
   const first = t.split(/\r?\n/).find((l) => l.trim()) || '';
-  const delim = [';', '\t', ','].map((d) => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  // Google "gviz" çıktısı her zaman virgüllüdür: forceDelim ile ayraç tahmini atlanır
+  const delim = forceDelim || [';', '\t', ','].map((d) => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
   const rows = [];
   let row = [], cell = '', q = false;
   for (let i = 0; i < t.length; i++) {

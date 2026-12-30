@@ -668,4 +668,65 @@ await test('Kampanya yalnızca kendi tarihlerinde: başlangıç öncesi yok, dur
   assert.equal(gift(ctxOf({ ...base, active: false }), '2026-12-12'), 0);
 });
 
+await test('Depo/envanter tablosu: başlıklar tanınır, giriş/çıkış sayfa adından, TR sayı ve tarih, özetler', async () => {
+  const { parseTab, num, ymdOf, summarize, bySource, siteMoves, parseSheetTabs } = await import('../public/assets/js/shared/inventory.js');
+  const { parseCsv } = await import('../public/assets/js/shared/csv.js');
+  assert.deepEqual(['1.234', '1.234,5', '1234.5', '12 adet', '-3', '', 'x', '1,250'].map(num), [1234, 1234.5, 1234.5, 12, -3, null, null, 1250]);
+  assert.deepEqual(['03.12.2026', '3/12/2026', '2026-12-03', 'Date(2026,11,3)', '31.02.2026', '12/25/2026'].map(ymdOf), ['2026-12-03', '2026-12-03', '2026-12-03', '2026-12-03', '', '2026-12-25']);
+  // Başlık 2. satırda, ilk satır tek hücre (gviz virgüllü)
+  const csv = '"DEPO GİRİŞ KAYITLARI"\n"Tarih","Ürün Kodu","Ürün Adı","Miktar","Tedarikçi","İrsaliye No","Açıklama"\n"03.12.2026","A-1","Örnek A","1.500","Firma X","I-1","not"\n"04.12.2026","A-1","Örnek A","500","Firma Y","",""\n"","","TOPLAM","2.000","","",""';
+  const g = parseTab('DEPO GİRİŞ', parseCsv(csv, ','));
+  assert.equal(g.kind, 'moves');
+  assert.deepEqual(g.moves.map((m) => [m.date, m.sku, m.in, m.out, m.from]), [['2026-12-03', 'A-1', 1500, 0, 'Firma X'], ['2026-12-04', 'A-1', 500, 0, 'Firma Y']]);
+  const c = parseTab('ÇIKIŞ', [['TARİH', 'SKU', 'ADET', 'NEREYE'], ['05.12.2026', 'A-1', '300', 'Sevk']]);
+  assert.deepEqual(c.moves.map((m) => [m.in, m.out, m.to]), [[0, 300, 'Sevk']]);
+  // Ayrı Giriş/Çıkış sütunları ve İşlem sütunu
+  const t = parseTab('Hareket', [['Tarih', 'SKU', 'Giriş', 'Çıkış'], ['01.12.2026', 'B', '10', ''], ['02.12.2026', 'B', '', '4']]);
+  assert.deepEqual(t.moves.map((m) => [m.in, m.out]), [[10, 0], [0, 4]]);
+  const k = parseTab('Kayıt', [['Tarih', 'SKU', 'İşlem', 'Miktar'], ['01.12.2026', 'B', 'Çıkış', '7'], ['01.12.2026', 'B', 'Giriş', '9']]);
+  assert.deepEqual(k.moves.map((m) => [m.in, m.out]), [[0, 7], [9, 0]]);
+  // Stok (kalan) sayfası
+  const b = parseTab('KALAN', [['SKU', 'GİRİŞ', 'ÇIKIŞ', 'KALAN'], ['A-1', '10', '4', '6']]);
+  assert.equal(b.kind, 'balance');
+  assert.equal(b.balances[0].balance, 6);
+  // Site kaydı + özet: sayım düzeltme eksi ise çıkış sayılır
+  const site = siteMoves([{ id: 'm1', type: 'adjust', qty: -20, date: '2026-12-06', sku: 'A-1' }, { id: 'm2', type: 'in', qty: 5, date: '2026-12-07', sku: 'a-1', party: 'Firma X' }]);
+  const all = [...g.moves, ...c.moves, ...site];
+  const s = summarize(all);
+  assert.equal(s.length, 1); // SKU büyük/küçük harf farkı aynı ürün
+  assert.deepEqual([s[0].in, s[0].out, s[0].lastIn, s[0].lastOut], [2005, 320, '2026-12-07', '2026-12-06']);
+  assert.deepEqual(bySource(all).map((x) => [x.name, x.qty]), [['Firma X', 1505], ['Firma Y', 500]]);
+  assert.deepEqual(parseSheetTabs('items.push({name: "GİRİŞ", pageUrl: "x\\x26gid\\x3d0", gid: "0",initialSheet: true});items.push({name: "Stok \\/ Kalan", pageUrl: "y", gid: "42"});'), [{ name: 'GİRİŞ', gid: '0' }, { name: 'Stok / Kalan', gid: '42' }]);
+});
+
+await test('Menü yetkileri: özel ayar yoksa rol kuralları aynen, varsa sayfa seviyesi, site sahibi her yerde düzenler', async () => {
+  const { resolveLevels, sanitizePerms, defaultLevel } = await import('../public/assets/js/shared/pages.js');
+  // Eski davranış: izleyici etiket yükleyemez/göremez, personel ürünleri değiştiremez, yönetici her şey
+  assert.equal(defaultLevel('izleyici', 'upload'), 'none');
+  assert.equal(defaultLevel('izleyici', 'orders'), 'view');
+  assert.equal(defaultLevel('personel', 'products'), 'view');
+  assert.equal(defaultLevel('personel', 'upload'), 'edit');
+  assert.equal(defaultLevel('admin', 'panel'), 'edit');
+  assert.equal(defaultLevel('personel', 'panel'), 'none');
+  const perms = sanitizePerms({ ali: { orders: 'none', products: 'edit', yok: 'edit', upload: 'kötü' }, sefa: { orders: 'none' }, kimse: { orders: 'view' } }, ['ali', 'veli']);
+  assert.deepEqual(perms, { ali: { orders: 'none', products: 'edit' } });
+  const L = resolveLevels('ali', 'personel', false, perms);
+  assert.deepEqual([L.orders, L.products, L.product, L.upload, L.dispatch], ['none', 'edit', 'edit', 'edit', 'edit']);
+  const O = resolveLevels('sefa', 'admin', true, { sefa: { orders: 'none' } });
+  assert.ok(Object.values(O).every((v) => v === 'edit'));
+});
+
+await test('Tablo Senkron günleri: Cumartesi→Cuma haftası, Pazar Pazartesi ile gider', async () => {
+  // api.mjs içindeki hesapla aynı formül
+  const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const DAYS = ['Cumartesi', 'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma'];
+  const dow = (ymd) => new Date(ymd + 'T12:00:00Z').getUTCDay();
+  const ws = (ymd) => addDays(ymd, -((dow(ymd) + 1) % 7));
+  const day = (ymd) => DAYS[(dow(ymd) + 1) % 7];
+  assert.deepEqual(['2026-12-26', '2026-12-27', '2026-12-28', '2027-01-01', '2027-01-02'].map((d) => [ws(d), day(d)]),
+    [['2026-12-26', 'Cumartesi'], ['2026-12-26', 'Pazar'], ['2026-12-26', 'Pazartesi'], ['2026-12-26', 'Cuma'], ['2027-01-02', 'Cumartesi']]);
+  const src = (await import('node:fs')).readFileSync(new URL('../netlify/functions/api.mjs', import.meta.url), 'utf8');
+  assert.ok(src.includes("const panelWeekStart = (ymd) => addDays(ymd, -((trDow(ymd) + 1) % 7));"));
+});
+
 console.log(`\n${passed} test geçti`);

@@ -757,7 +757,8 @@ html.camx-open, html.camx-open body { overflow: hidden; }
 }
 
 /* ---------------------------------------------------------------- hatırlatma kartı (sağ alt) */
-.remind { position: fixed; right: 20px; bottom: 20px; z-index: 150; width: min(380px, calc(100vw - 32px)); background: var(--surface); color: var(--text);
+.remind-stack { position: fixed; right: 20px; bottom: 20px; z-index: 150; display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 32px)); }
+.remind { position: relative; width: 100%; background: var(--surface); color: var(--text);
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); border-left: 5px solid var(--warn); border-radius: 14px; padding: 14px 16px 12px;
   box-shadow: var(--shadow-lg); animation: remindIn .35s ease-out; }
 @keyframes remindIn { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -769,5 +770,21 @@ html.camx-open, html.camx-open body { overflow: hidden; }
 .remind-x:hover { background: var(--surface-3); color: var(--text); }
 .remind-n { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; font-size: .8rem; }
 .remind-n svg.i { width: 15px; height: 15px; }
-@media (max-width: 700px) { .remind { right: 16px; left: 16px; bottom: 16px; width: auto; } }
+@media (max-width: 700px) { .remind-stack { right: 16px; left: 16px; bottom: 16px; width: auto; } }
 @media (prefers-reduced-motion: reduce) { .remind { animation: none; } }
+
+/* Üst arama: arama türü seçimi */
+.gs-scope { position: absolute; left: 5px; top: 50%; transform: translateY(-50%); z-index: 1; border: 0; background: var(--surface-2); color: var(--text); border-radius: 999px; font: inherit; font-size: .78rem; font-weight: 600; padding: 5px 6px; max-width: 120px; cursor: pointer; }
+.gsearch:has(.gs-scope) input.input { padding-left: 132px; }
+
+/* Depo / envanter */
+.t.sheetlike th { vertical-align: bottom; font-size: .78rem; }
+.t.sheetlike td { border-right: 1px solid var(--border); }
+.t.entry td { padding: 4px 6px; }
+.t.entry .input.sm { min-height: 32px; }
+.t.entry tr.bad td { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.t.entry tr.editing td { background: color-mix(in srgb, var(--warn, #d97706) 10%, transparent); }
+.perm-grid select.input { min-width: 118px; }
+.perm-grid select[data-lv="none"] { color: var(--danger); }
+.perm-grid select[data-lv="edit"] { color: var(--ok); font-weight: 600; }
+.perm-grid td.def { color: var(--muted); font-size: .72rem; }
