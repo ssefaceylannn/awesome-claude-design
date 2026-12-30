@@ -2,14 +2,13 @@
 // Tablo Excel (.xlsx) olarak indirilip tüm sekmeleri okunur; olmazsa sekme sekme CSV. Tabloya hiçbir şey yazılmaz.
 import { html, mount, icon, n, toast, trDate, trDateTime, emptyState, addDays, today, modal, collator } from './ui.js';
 import { api, state, can } from './api.js';
-import { lib as excelLib } from './excel.js';
 import { parseCsv } from '../shared/csv.js';
-import { parseTab, summarize, byPeriod, itemKey, FIELD_LABEL, cellValue } from '../shared/inventory.js';
+import { parseTab, summarize, byPeriod, itemKey, FIELD_LABEL } from '../shared/inventory.js';
 import { fold } from '../shared/text.js';
 
 const TITLES = { depo: 'Depo Stok Kontrol', envanter: 'Ürün Envanter Kontrol' };
 const VIEWS = [
-  ['moves', 'Hareketler', 'history'], ['stock', 'Stok', 'archive'], ['items', 'Ürün özeti', 'box'], ['sources', 'Firmalar', 'store'],
+  ['moves', 'Hareketler', 'history'], ['stock', 'Stok', 'archive'], ['items', 'Ürün bazında', 'box'], ['sources', 'Firmalar', 'store'],
   ['time', 'Zaman', 'calendar'], ['raw', 'Tablo görünümü', 'sheet'],
 ];
 const PAGE_SIZE = 200;
@@ -17,9 +16,12 @@ const PAGE_SIZE = 200;
 export function inventoryPage(kind) {
   return async function page(ctx) {
     const cfgEditor = can('admin');
+    let readAt = '', staleWarn = '';
     let cfg = null, tabs = [], loadErr = [], loadedAt = null, method = '', sheetNames = [], hiddenCount = 0;
     let view = ctx.params.view || 'moves';
-    const f = { q: ctx.params.q || '', from: ctx.params.from || '', to: ctx.params.to || '', type: '', brand: ctx.params.brand || '', category: ctx.params.category || '', source: '', tab: '' };
+    // Varsayılan filtre: son 7 gün (bugün dahil, en yeni en üstte); tablo yine de tamamen okunur
+    const f = { q: ctx.params.q || '', from: ctx.params.from || (ctx.params.q || ctx.params.brand || ctx.params.category ? '' : addDays(today(), -6)), to: ctx.params.to || (ctx.params.q || ctx.params.brand || ctx.params.category ? '' : today()), type: '', brand: ctx.params.brand || '', category: ctx.params.category || '', source: '', tab: '' };
+    let filtersOpen = false;
     let sort = { key: 'date', dir: -1 }, shown = PAGE_SIZE, timeUnit = 'month', rawTab = 0, rawQ = '';
 
     ctx.setSub(kind === 'depo' ? 'Depo tablosundaki giriş/çıkışlar ve anlık stok · tablo yalnızca okunur' : 'Envanter tablosundaki ürün girişleri/çıkışları ve anlık stok · tablo yalnızca okunur');
@@ -44,28 +46,54 @@ export function inventoryPage(kind) {
     };
     const tabLabel = (t) => t.name || (cfg && cfg.found || []).find((x) => x.gid === t.gid)?.name || `Sayfa (gid ${t.gid})`;
 
-    const finish = (p) => { p.moves = p.moves.map(enrich); p.balances = p.balances.map(enrich); return p; };
-    /** 1) Tablonun tamamı .xlsx → tüm sekmeler (adlarıyla) */
-    async function loadXlsx() {
-      const r = await fetch(`/api/inv/${kind}/xlsx`, { credentials: 'same-origin' });
-      if (r.status === 401) { location.href = '/login.html'; throw new Error('Oturum süresi doldu'); }
-      if (!r.ok) { let msg = ''; try { msg = (await r.json()).error; } catch { /* boş */ } throw new Error(msg || `İstek başarısız (${r.status})`); }
-      const buf = await r.arrayBuffer();
-      const ExcelJS = await excelLib();
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(buf);
-      sheetNames = wb.worksheets.map((w) => w.name);
+    /** 1) Tablonun tamamı: sunucu .xlsx'i açar, yalnızca dolu hücreleri gönderir (tüm sayfalar, adlarıyla) */
+    async function loadXlsx(force) {
+      const r = await api.get(`inv/${kind}/sheets${force ? '?force=1' : ''}`);
+      sheetNames = r.sheets.map((w) => w.name);
+      readAt = r.at || ''; staleWarn = r.stale ? r.warn || 'Google şu an yanıt vermedi' : '';
       const want = (cfg.tabs || []).map((t) => t.name).filter(Boolean);
       const out = [];
       hiddenCount = 0;
-      for (const ws of wb.worksheets) {
-        if (want.length ? !want.includes(ws.name) : ws.state && ws.state !== 'visible') { if (!want.length) hiddenCount++; continue; }
-        const rows = [];
-        ws.eachRow({ includeEmpty: true }, (row, i) => { rows[i - 1] = Array.from(row.values.slice(1), cellValue); });
-        for (let k = 0; k < rows.length; k++) if (!rows[k]) rows[k] = [];
-        out.push({ t: { name: ws.name }, p: finish(parseTab(ws.name, rows)) });
+      for (const ws of r.sheets) {
+        if (want.length ? !want.includes(ws.name) : ws.hidden) { if (!want.length) hiddenCount++; continue; }
+        out.push({ t: { name: ws.name }, p: parseTab(ws.name, ws.rows) });
       }
       return out;
+    }
+    /** Okunan sayfaları birbirine bağla: katalog sayfasından SKU/marka/kategori, başka sayfanın kopyası olan hareket sayfalarını tekrar sayma */
+    function linkTabs(list) {
+      const byName = new Map(), bySku = new Map();
+      const put = (x) => {
+        if (!x.name) return;
+        const k = fold(x.name).replace(/\s+/g, ' ').trim();
+        const cur = byName.get(k) || {};
+        byName.set(k, { sku: cur.sku || x.sku || '', brand: cur.brand || x.brand || '', category: cur.category || x.category || '' });
+        if (x.sku) { const s2 = String(x.sku).trim().toUpperCase(); const c2 = bySku.get(s2) || {}; bySku.set(s2, { name: c2.name || x.name, brand: c2.brand || x.brand || '', category: c2.category || x.category || '' }); }
+      };
+      // Katalog: SKU + ürün adı olan ama miktar sütunu olmayan sayfalar (ör. ürün listesi)
+      for (const x of list) if (x.p.kind === 'table' && x.p.cols.sku != null && x.p.cols.name != null) {
+        const C = x.p.cols, g = (r, f) => (C[f] == null ? '' : String(r[C[f]] ?? '').trim());
+        for (let i = x.p.headerRow + 1; i < x.p.rows.length; i++) { const r = x.p.rows[i]; if (g(r, 'sku') && g(r, 'name')) put({ sku: g(r, 'sku'), name: g(r, 'name'), brand: g(r, 'brand'), category: g(r, 'category') }); }
+        x.catalog = true;
+      }
+      for (const x of list) for (const m of x.p.moves) put(m);
+      const fill = (m) => {
+        const k = m.name ? fold(m.name).replace(/\s+/g, ' ').trim() : '';
+        const a = k ? byName.get(k) : null;
+        const sku = m.sku || (a && a.sku) || '';
+        const b = sku ? bySku.get(String(sku).trim().toUpperCase()) : null;
+        return enrich({ ...m, sku, name: m.name || (b && b.name) || '', brand: m.brand || (a && a.brand) || (b && b.brand) || '', category: m.category || (a && a.category) || (b && b.category) || '' });
+      };
+      for (const x of list) { x.p.moves = x.p.moves.map(fill); x.p.balances = x.p.balances.map(fill); }
+      // Kopya hareket sayfası: tüm satırları daha büyük başka bir sayfada da varsa toplamlara katılmaz
+      const key = (m) => `${m.date}|${itemKey(m)}|${m.in}|${m.out}`;
+      const sets = new Map(list.map((x) => [x, new Set(x.p.moves.map(key))]));
+      for (const x of list) {
+        if (!x.p.moves.length) continue;
+        const host = list.find((y) => y !== x && !y.dupOf && y.p.moves.length >= x.p.moves.length && x.p.moves.every((m) => sets.get(y).has(key(m))));
+        if (host) x.dupOf = host.t.name;
+      }
+      return list;
     }
     /** 2) Yedek: sekme başına CSV (sekme adı ya da gid ile) */
     async function loadCsv() {
@@ -78,7 +106,7 @@ export function inventoryPage(kind) {
           try {
             const q = t.gid ? `gid=${t.gid}&name=${encodeURIComponent(t.name)}` : `name=${encodeURIComponent(t.name)}`;
             const r = await api.get(`inv/${kind}/tab?${q}`);
-            out.push({ t, p: finish(parseTab(t.name, parseCsv(r.csv, ','))) });
+            out.push({ t, p: parseTab(t.name, parseCsv(r.csv, ',')) });
           } catch (e) { errs.push(`${t.name}: ${e.message}`); }
         }
       };
@@ -88,20 +116,21 @@ export function inventoryPage(kind) {
     async function load(force) {
       mount($('#ivHead'), html`<div class="loading"><div class="spin"></div><span>Tablo okunuyor…</span></div>`);
       try { cfg = await api.get(`inv/${kind}/config`); } catch (e) { return mount($('#ivHead'), html`<div class="callout err">${icon('alert')}<div class="c"><b>Okunamadı</b>${e.message}</div></div>`); }
-      loadErr = []; tabs = []; method = '';
+      loadErr = []; tabs = []; method = ''; readAt = ''; staleWarn = '';
       if (cfg.id) {
-        try { tabs = await loadXlsx(); method = 'xlsx'; } catch (e) { loadErr.push(`Tablo Excel olarak indirilemedi: ${e.message}`); }
+        try { tabs = await loadXlsx(force); method = 'xlsx'; } catch (e) { loadErr.push(`Tablo Excel olarak indirilemedi: ${e.message}`); }
         if (method !== 'xlsx') {
           const r = await loadCsv();
           if (r.out.length) { tabs = r.out; method = 'csv'; loadErr = r.errs; } else loadErr.push(...r.errs);
         }
       }
-      loadedAt = new Date().toISOString();
+      tabs = linkTabs(tabs);
+      loadedAt = readAt || new Date().toISOString();
       if (force) toast(tabs.length ? 'Tablo yeniden okundu' : 'Tablo okunamadı', tabs.length ? 'ok' : 'err');
       drawAll();
     }
 
-    const allMoves = () => tabs.flatMap((x) => x.p.moves);
+    const allMoves = () => tabs.filter((x) => !x.dupOf).flatMap((x) => x.p.moves);
     function filtered() {
       const words = fold(f.q).split(' ').filter(Boolean);
       return allMoves().filter((m) => {
@@ -127,15 +156,16 @@ export function inventoryPage(kind) {
     function drawKpisAndBody() { drawKpis(); drawBody(); }
 
     function drawHead() {
-      const kinds = tabs.map((x) => `${x.t.name} (${x.p.kind === 'moves' ? `${n(x.p.moves.length)} hareket` : x.p.kind === 'balance' ? `${n(x.p.balances.length)} ürün stoğu` : `${n(Math.max(0, x.p.rows.length - 1))} satır`})`);
+      const kinds = tabs.map((x) => `${x.t.name} (${x.dupOf ? `${x.dupOf} sayfasının kopyası, tekrar sayılmadı` : x.catalog ? 'ürün listesi' : x.p.kind === 'moves' ? `${n(x.p.moves.length)} hareket` : x.p.kind === 'balance' ? `${n(x.p.balances.length)} ürün stoğu` : 'yalnızca tablo görünümü'})`);
       const sheetUrl = cfg.id ? `https://docs.google.com/spreadsheets/d/${cfg.id}/edit` : '';
       mount($('#ivHead'), html`<div class="stack" style="gap:8px">
         ${!cfg.id ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>Tablo bağlı değil</b>${cfgEditor ? '“Tablo ayarı”ndan tablonun linkini girin.' : 'Yöneticinin “Tablo ayarı”ndan tablonun linkini girmesi gerekiyor.'}</div></div>` : ''}
         ${cfg.id && !tabs.length ? html`<div class="callout err">${icon('alert')}<div class="c"><b>Tablo okunamadı</b>${loadErr.join(' · ') || 'Tabloda okunacak sayfa yok.'}<div class="small" style="margin-top:6px">Kontrol edin: tablo Google E-Tablolar dosyası mı (.xlsx yüklenmişse “Dosya → Google E-Tablolar olarak kaydet”), paylaşım “Bağlantıya sahip olan herkes → Görüntüleyen” mi${kind === 'depo' ? ', Tablo ayarındaki bağlantı doğru mu' : ', Sipariş Stok Kontrol’deki bağlantı doğru mu'}.</div></div></div>` : ''}
+        ${staleWarn ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>Son okuma gösteriliyor (${trDateTime(readAt)})</b>Tablo şu an yeniden okunamadı: ${staleWarn}. Biraz sonra “Yenile”ye basın.</div></div>` : ''}
         ${tabs.length && loadErr.length ? html`<div class="callout warn">${icon('alert')}<div class="c"><b>Bazı sayfalar okunamadı</b>${loadErr.join(' · ')}</div></div>` : ''}
         ${tabs.length && !tabs.some((x) => x.p.kind !== 'table') ? html`<div class="callout info">${icon('info')}<div class="c"><b>Tablo okundu ama giriş/çıkış ya da stok sütunları tanınmadı</b>Sayfalar “Tablo görünümü” sekmesinde olduğu gibi görünür. Başlık satırında Tarih, Ürün/SKU, Giriş/Çıkış/Miktar, Kalan gibi sütun adları olmalı.</div></div>` : ''}
-        <div class="row wrap muted small" style="gap:6px">${sheetUrl ? html`<a href="${sheetUrl}" target="_blank" rel="noopener noreferrer">${icon('sheet')} Tabloyu aç</a> ·` : ''} Okunan sayfalar: ${kinds.join(' · ') || '—'}${hiddenCount ? ` · ${hiddenCount} gizli sayfa atlandı` : ''} · ${method === 'csv' ? 'sekme sekme okundu · ' : ''}${loadedAt ? trDateTime(loadedAt) : ''}</div>
-        ${tabs.some((x) => x.p.kind === 'table') ? html`<div class="muted xs">Hareket ya da stok sütunları tanınmayan sayfalar yalnızca “Tablo görünümü”nde gösterilir.</div>` : ''}
+        ${tabs.length ? html`<details class="iv-info muted small"><summary>${icon('sheet')} ${n(tabs.length)} sayfa okundu · ${loadedAt ? trDateTime(loadedAt) : ''}${method === 'csv' ? ' · sekme sekme' : ''} <span class="xs">(ayrıntı)</span></summary>
+          <div class="stack" style="gap:4px;margin-top:6px">${kinds.map((k) => html`<div>• ${k}</div>`)}${hiddenCount ? html`<div>• ${hiddenCount} gizli sayfa atlandı</div>` : ''}${tabs.some((x) => x.p.kind === 'table' && !x.catalog) ? html`<div class="xs">Hareket ya da stok sütunları tanınmayan sayfalar yalnızca “Tablo görünümü”nde gösterilir.</div>` : ''}${sheetUrl ? html`<a href="${sheetUrl}" target="_blank" rel="noopener noreferrer">Tabloyu Google’da aç</a>` : ''}</div></details>` : ''}
       </div>`);
     }
 
@@ -145,17 +175,23 @@ export function inventoryPage(kind) {
       const sources = uniq(ms.flatMap((m) => [m.from, m.to]));
       const tabNames = uniq(ms.map((m) => m.tab));
       const sel = (id, label, opts, val) => html`<label class="f">${label}<select class="input sm" data-f="${id}"><option value="">Tümü</option>${opts.map((o) => html`<option value="${o}" ${o === val ? 'selected' : ''}>${o}</option>`)}</select></label>`;
-      mount(fresh('#ivFilters'), html`<div class="card"><div class="card-b row wrap" style="gap:10px;align-items:flex-end">
-        <label class="f" style="flex:1 1 240px">Ara<div class="search">${icon('search')}<input class="input sm" data-f="q" placeholder="Ürün, SKU, açıklama, firma, belge…" value="${f.q}"></div></label>
-        <label class="f">Başlangıç<input class="input sm" type="date" data-f="from" value="${f.from}"></label>
-        <label class="f">Bitiş<input class="input sm" type="date" data-f="to" value="${f.to}"></label>
-        <div class="f"><span>Hızlı</span><div class="row" style="gap:4px">${[['7g', 'Son 7 gün'], ['30g', 'Son 30 gün'], ['ay', 'Bu ay'], ['gay', 'Geçen ay'], ['yil', 'Bu yıl'], ['', 'Tümü']].map(([k, l]) => html`<button class="btn sm ghost" data-p="${k}">${l}</button>`)}</div></div>
-        <label class="f">Yön<select class="input sm" data-f="type"><option value="">Giriş + Çıkış</option><option value="in" ${f.type === 'in' ? 'selected' : ''}>Yalnız giriş</option><option value="out" ${f.type === 'out' ? 'selected' : ''}>Yalnız çıkış</option></select></label>
-        ${brands.length ? sel('brand', 'Marka', brands, f.brand) : ''}
-        ${cats.length ? sel('category', 'Kategori', cats, f.category) : ''}
-        ${sources.length ? sel('source', 'Firma', sources, f.source) : ''}
-        ${tabNames.length > 1 ? sel('tab', 'Sayfa', tabNames, f.tab) : ''}
-        <button class="btn sm ghost" id="fClear">${icon('x')}Temizle</button>
+      const extra = [f.type, f.brand, f.category, f.source, f.tab].filter(Boolean).length + (activePreset() === null ? 1 : 0);
+      mount(fresh('#ivFilters'), html`<div class="card iv-filters ${filtersOpen ? 'open' : ''}"><div class="card-b stack" style="gap:10px">
+        <div class="row wrap" style="gap:10px;align-items:flex-end">
+          <label class="f" style="flex:1 1 240px">Ara<div class="search">${icon('search')}<input class="input sm" type="search" data-f="q" placeholder="Ürün, SKU, açıklama, firma…" value="${f.q}"></div></label>
+          <div class="f iv-presets"><span class="hide-m">Hızlı</span><div class="chips">${[['bugun', 'Bugün'], ['7g', 'Son 7 gün'], ['30g', 'Son 30 gün'], ['ay', 'Bu ay'], ['gay', 'Geçen ay'], ['yil', 'Bu yıl'], ['', 'Tümü']].map(([k, l]) => html`<button class="btn sm ${activePreset() === k ? 'primary' : 'ghost'}" data-p="${k}">${l}</button>`)}</div></div>
+          <button class="btn sm show-m" id="fMore">${icon('filter')}Filtreler${extra ? ` (${extra})` : ''}</button>
+        </div>
+        <div class="row wrap iv-more" style="gap:10px;align-items:flex-end">
+          <label class="f">Başlangıç<input class="input sm" type="date" data-f="from" value="${f.from}"></label>
+          <label class="f">Bitiş<input class="input sm" type="date" data-f="to" value="${f.to}"></label>
+          <label class="f">Yön<select class="input sm" data-f="type"><option value="">Giriş + Çıkış</option><option value="in" ${f.type === 'in' ? 'selected' : ''}>Yalnız giriş</option><option value="out" ${f.type === 'out' ? 'selected' : ''}>Yalnız çıkış</option></select></label>
+          ${brands.length ? sel('brand', 'Marka', brands, f.brand) : ''}
+          ${cats.length ? sel('category', 'Kategori', cats, f.category) : ''}
+          ${sources.length ? sel('source', 'Firma', sources, f.source) : ''}
+          ${tabNames.length > 1 ? sel('tab', 'Sayfa', tabNames, f.tab) : ''}
+          <button class="btn sm ghost" id="fClear">${icon('x')}Temizle</button>
+        </div>
       </div></div>`);
       const box = $('#ivFilters');
       let timer = null;
@@ -172,16 +208,20 @@ export function inventoryPage(kind) {
         if (b) {
           const t = today(), k = b.dataset.p, d = new Date(t + 'T12:00:00');
           const ymdL = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
-          if (k === '7g') { f.from = addDays(t, -6); f.to = t; }
+          if (k === 'bugun') { f.from = t; f.to = t; }
+          else if (k === '7g') { f.from = addDays(t, -6); f.to = t; }
           else if (k === '30g') { f.from = addDays(t, -29); f.to = t; }
           else if (k === 'ay') { f.from = t.slice(0, 8) + '01'; f.to = t; }
           else if (k === 'gay') { const a = new Date(d.getFullYear(), d.getMonth() - 1, 1), z = new Date(d.getFullYear(), d.getMonth(), 0); f.from = ymdL(a); f.to = ymdL(z); }
           else if (k === 'yil') { f.from = t.slice(0, 4) + '-01-01'; f.to = t; }
           else { f.from = ''; f.to = ''; }
           box.querySelector('[data-f="from"]').value = f.from; box.querySelector('[data-f="to"]').value = f.to;
+          box.querySelectorAll('[data-p]').forEach((x) => { x.classList.toggle('primary', x === b); x.classList.toggle('ghost', x !== b); });
+          b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           shown = PAGE_SIZE; drawKpisAndBody();
         }
-        if (e.target.closest('#fClear')) { Object.keys(f).forEach((k) => { f[k] = ''; }); drawFilters(); drawKpisAndBody(); }
+        if (e.target.closest('#fMore')) { filtersOpen = !filtersOpen; box.querySelector('.iv-filters').classList.toggle('open', filtersOpen); return; }
+        if (e.target.closest('#fClear')) { Object.keys(f).forEach((k) => { f[k] = ''; }); f.from = addDays(today(), -6); f.to = today(); drawFilters(); drawKpisAndBody(); }
       });
     }
 
@@ -195,8 +235,8 @@ export function inventoryPage(kind) {
         <div class="kpi"><div class="l">${icon('download')}Toplam giriş</div><div class="v" style="color:var(--ok)">${n(tin)}</div><div class="s">${n(ms.filter((m) => m.in).length)} hareket</div></div>
         <div class="kpi"><div class="l">${icon('upload')}Toplam çıkış</div><div class="v" style="color:var(--danger)">${n(tout)}</div><div class="s">${n(ms.filter((m) => m.out).length)} hareket</div></div>
         <div class="kpi"><div class="l">Net</div><div class="v">${tin - tout > 0 ? '+' : ''}${n(tin - tout)}</div><div class="s">giriş − çıkış</div></div>
-        <div class="kpi"><div class="l">${icon('box')}Ürün</div><div class="v">${n(items)}</div><div class="s">${n(srcs)} farklı kaynak</div></div>
-        <div class="kpi"><div class="l">${icon('calendar')}Tarih aralığı</div><div class="v" style="font-size:1.05rem">${dates.length ? `${trDate(dates[0])} – ${trDate(dates[dates.length - 1])}` : '—'}</div><div class="s">${n(ms.length)} kayıt (filtreye göre)</div></div>
+        <div class="kpi"><div class="l">${icon('box')}Ürün</div><div class="v">${n(items)}</div><div class="s">${srcs ? `${n(srcs)} farklı firma` : 'filtreye göre'}</div></div>
+        <div class="kpi hide-m"><div class="l">${icon('calendar')}Tarih aralığı</div><div class="v" style="font-size:1.05rem">${dates.length ? `${trDate(dates[0])} – ${trDate(dates[dates.length - 1])}` : '—'}</div><div class="s">${n(ms.length)} kayıt (filtreye göre)</div></div>
       </div>`);
     }
 
@@ -214,8 +254,9 @@ export function inventoryPage(kind) {
       const k = sort.key, d = sort.dir;
       return rows.slice().sort((a, b) => {
         const x = a[k], y = b[k];
-        if (typeof x === 'number' || typeof y === 'number') return ((x || 0) - (y || 0)) * d;
-        return collator.compare(String(x || ''), String(y || '')) * d;
+        const c = typeof x === 'number' || typeof y === 'number' ? (x || 0) - (y || 0) : collator.compare(String(x || ''), String(y || ''));
+        // Eşitlikte tablodaki sıra: aynı gün içinde en son girilen satır en üstte
+        return (c || (k === 'date' ? (a.row || 0) - (b.row || 0) : 0)) * d;
       });
     };
     const wireSort = (el, redraw) => el.addEventListener('click', (e) => {
@@ -238,11 +279,11 @@ export function inventoryPage(kind) {
       const show = { sku: has('sku'), from: has('from'), to: has('to'), doc: has('doc'), note: has('note') || all.some((m) => m.type && !/^(giris|cikis)$/.test(fold(m.type))), who: has('who') };
       const cols = 5 + Object.values(show).filter(Boolean).length;
       const body = fresh('#ivBody');
-      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('date', 'Tarih')}${th('name', 'Ürün')}${show.sku ? th('sku', 'SKU') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${show.from ? th('from', 'Nereden') : ''}${show.to ? th('to', 'Nereye') : ''}${show.doc ? th('doc', 'Belge') : ''}${show.note ? th('note', 'Açıklama') : ''}${show.who ? th('who', 'Kaydeden') : ''}${th('tab', 'Sayfa')}</tr></thead><tbody>
-        ${rows.length ? rows.slice(0, shown).map((m) => html`<tr><td class="nowrap">${m.date ? trDate(m.date) : html`<span class="muted">tarih yok</span>`}</td><td>${itemLink(m)}<div class="muted xs">${[m.brand, m.category].filter(Boolean).join(' · ')}</div></td>${show.sku ? html`<td class="small muted">${m.sku}</td>` : ''}
-          <td class="num">${m.in ? html`<b style="color:var(--ok)">+${n(m.in)}</b>` : ''}</td><td class="num">${m.out ? html`<b style="color:var(--danger)">−${n(m.out)}</b>` : ''}</td>
-          ${show.from ? html`<td class="small">${m.from}</td>` : ''}${show.to ? html`<td class="small">${m.to}</td>` : ''}${show.doc ? html`<td class="small">${m.doc}</td>` : ''}${show.note ? html`<td class="small" style="max-width:280px">${m.note}${m.type && !/^(giris|cikis)$/.test(fold(m.type)) ? html` <span class="badge">${m.type}</span>` : ''}</td>` : ''}${show.who ? html`<td class="small">${m.who}</td>` : ''}
-          <td class="small"><span class="muted">${m.tab}${m.row ? ' #' + m.row : ''}</span></td></tr>`)
+      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t mc"><thead><tr>${th('date', 'Tarih')}${th('name', 'Ürün')}${show.sku ? th('sku', 'SKU') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${show.from ? th('from', 'Nereden') : ''}${show.to ? th('to', 'Nereye') : ''}${show.doc ? th('doc', 'Belge') : ''}${show.note ? th('note', 'Açıklama') : ''}${show.who ? th('who', 'Kaydeden') : ''}${th('tab', 'Sayfa')}</tr></thead><tbody>
+        ${rows.length ? rows.slice(0, shown).map((m) => html`<tr><td class="nowrap mc-top">${m.date ? trDate(m.date) : html`<span class="muted">tarih yok</span>`}</td><td class="mc-main">${itemLink(m)}<div class="muted xs">${[m.brand, m.category].filter(Boolean).join(' · ')}</div></td>${show.sku ? html`<td class="small muted" data-l="SKU">${m.sku}</td>` : ''}
+          <td class="num mc-qty">${m.in ? html`<b style="color:var(--ok)">+${n(m.in)}</b>` : ''}</td><td class="num mc-qty">${m.out ? html`<b style="color:var(--danger)">−${n(m.out)}</b>` : ''}</td>
+          ${show.from ? html`<td class="small" data-l="Nereden">${m.from}</td>` : ''}${show.to ? html`<td class="small" data-l="Nereye">${m.to}</td>` : ''}${show.doc ? html`<td class="small" data-l="Belge">${m.doc}</td>` : ''}${show.note ? html`<td class="small" style="max-width:280px" data-l="Açıklama">${m.note}${m.type && !/^(giris|cikis)$/.test(fold(m.type)) ? html` <span class="badge">${m.type}</span>` : ''}</td>` : ''}${show.who ? html`<td class="small" data-l="Kaydeden">${m.who}</td>` : ''}
+          <td class="small mc-tab"><span class="muted">${m.tab}${m.row ? ' #' + m.row : ''}</span></td></tr>`)
         : html`<tr><td colspan="${cols}">${emptyState('history', 'Hareket yok', all.length ? 'Filtreleri değiştirmeyi deneyin.' : 'Tabloda tarihli giriş/çıkış satırı bulunamadı; “Stok” ve “Tablo görünümü” sekmelerine bakın.')}</td></tr>`}
       </tbody></table></div>${more(rows.length)}`);
       wireSort(body, drawMoves); wireItems(body); wireMore(drawMoves);
@@ -251,7 +292,7 @@ export function inventoryPage(kind) {
     function stockMap() {
       // Tablodaki "kalan" sayfaları + hareketlerden hesaplanan net (filtre tarihlerinden bağımsız, tüm kayıtlar)
       const map = new Map();
-      for (const x of tabs) for (const b of x.p.balances) {
+      for (const x of tabs) if (!x.dupOf) for (const b of x.p.balances) {
         const k = itemKey(b);
         const cur = map.get(k) || { key: k, sku: b.sku, name: b.name, brand: b.brand, category: b.category, sheetBal: null, sheetIn: null, sheetOut: null, tab: x.t.name };
         if (b.balance != null) cur.sheetBal = (cur.sheetBal || 0) + b.balance;
@@ -268,11 +309,13 @@ export function inventoryPage(kind) {
       return [...map.values()];
     }
 
+    const activePreset = () => (!f.from && !f.to ? '' : f.from === today() && f.to === today() ? 'bugun' : f.from === addDays(today(), -6) && f.to === today() ? '7g' : f.from === addDays(today(), -29) && f.to === today() ? '30g' : null);
     function drawItems() {
+      const firms = hasFirms();
       const rows = sorter(summarize(filtered()).map((x) => ({ ...x, net: x.in - x.out, src: [...x.sources.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).join(', ') })));
       const body = fresh('#ivBody');
-      mount(body, html`<div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('name', 'Ürün')}${th('sku', 'SKU')}${th('brand', 'Marka')}${th('category', 'Kategori')}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('net', 'Net', 'num')}${th('count', 'Hareket', 'num')}${th('lastIn', 'Son giriş')}${th('lastOut', 'Son çıkış')}${th('src', 'Nereden')}</tr></thead><tbody>
-        ${rows.length ? rows.slice(0, shown).map((x) => html`<tr><td>${itemLink(x)}</td><td class="small muted">${x.sku}</td><td class="small">${x.brand}</td><td class="small">${x.category}</td><td class="num" style="color:var(--ok)">${n(x.in)}</td><td class="num" style="color:var(--danger)">${n(x.out)}</td><td class="num big">${n(x.net)}</td><td class="num">${n(x.count)}</td><td class="nowrap small">${x.lastIn ? trDate(x.lastIn) : '—'}</td><td class="nowrap small">${x.lastOut ? trDate(x.lastOut) : '—'}</td><td class="small" style="max-width:260px">${x.src}</td></tr>`)
+      mount(body, html`<div class="card-b muted xs" style="padding-bottom:0">Seçili tarih aralığında her üründen toplam ne kadar girdi, ne kadar çıktı, kaç hareket oldu ve son giriş/çıkış ne zamandı. Hareketler tek tek satır satırken, burada ürün başına tek satırda toplanır. Anlık stok için “Stok” sekmesine bakın.</div><div class="tw" style="max-height:65vh"><table class="t mc"><thead><tr>${th('name', 'Ürün')}${th('sku', 'SKU')}${th('brand', 'Marka')}${th('category', 'Kategori')}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('net', 'Net', 'num')}${th('count', 'Hareket', 'num')}${th('lastIn', 'Son giriş')}${th('lastOut', 'Son çıkış')}${firms ? th('src', 'Firma') : ''}</tr></thead><tbody>
+        ${rows.length ? rows.slice(0, shown).map((x) => html`<tr><td class="mc-main">${itemLink(x)}</td><td class="small muted" data-l="SKU">${x.sku}</td><td class="small" data-l="Marka">${x.brand}</td><td class="small" data-l="Kategori">${x.category}</td><td class="num" style="color:var(--ok)" data-l="Giriş">${n(x.in)}</td><td class="num" style="color:var(--danger)" data-l="Çıkış">${n(x.out)}</td><td class="num big" data-l="Net">${n(x.net)}</td><td class="num" data-l="Hareket">${n(x.count)}</td><td class="nowrap small" data-l="Son giriş">${x.lastIn ? trDate(x.lastIn) : '—'}</td><td class="nowrap small" data-l="Son çıkış">${x.lastOut ? trDate(x.lastOut) : '—'}</td>${firms ? html`<td class="small" style="max-width:260px" data-l="Firma">${x.src}</td>` : ''}</tr>`)
         : html`<tr><td colspan="11">${emptyState('box', 'Ürün yok', '')}</td></tr>`}
       </tbody></table></div>${more(rows.length)}`);
       wireSort(body, drawItems); wireItems(body); wireMore(drawItems);
@@ -327,8 +370,8 @@ export function inventoryPage(kind) {
       const hasSheet = rows.some((x) => x.sheetBal != null);
       const body = fresh('#ivBody');
       mount(body, html`<div class="card-b muted xs" style="padding-bottom:0">Anlık stok: tarih filtresi uygulanmaz. ${hasSheet ? '“Anlık stok”, tablonun stok/kalan sütunundan okunur; giriş/çıkış tablodaki hareketlerin toplamıdır.' : 'Tabloda stok/kalan sütunu yok; anlık stok = tablodaki toplam giriş − çıkış.'}</div>
-        <div class="tw" style="max-height:65vh"><table class="t"><thead><tr>${th('name', 'Ürün')}${th('sku', 'SKU')}${th('brand', 'Marka')}${th('category', 'Kategori')}${hasSheet ? th('sheetBal', 'Anlık stok', 'num') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('net', hasSheet ? 'Hareket neti' : 'Anlık stok', 'num')}${th('last', 'Son hareket')}</tr></thead><tbody>
-          ${rows.length ? rows.slice(0, shown).map((x) => html`<tr><td>${itemLink(x)}</td><td class="small muted">${x.sku}</td><td class="small">${x.brand}</td><td class="small">${x.category}</td>${hasSheet ? html`<td class="num big">${x.sheetBal == null ? '—' : n(x.sheetBal)}</td>` : ''}<td class="num">${x.in == null ? '—' : n(x.in)}</td><td class="num">${x.out == null ? '—' : n(x.out)}</td><td class="num ${hasSheet ? '' : 'big'}">${x.net == null ? '—' : n(x.net)}</td><td class="nowrap small">${x.last ? trDate(x.last) : '—'}</td></tr>`)
+        <div class="tw" style="max-height:65vh"><table class="t mc"><thead><tr>${th('name', 'Ürün')}${th('sku', 'SKU')}${th('brand', 'Marka')}${th('category', 'Kategori')}${hasSheet ? th('sheetBal', 'Anlık stok', 'num') : ''}${th('in', 'Giriş', 'num')}${th('out', 'Çıkış', 'num')}${th('net', hasSheet ? 'Hareket neti' : 'Anlık stok', 'num')}${th('last', 'Son hareket')}</tr></thead><tbody>
+          ${rows.length ? rows.slice(0, shown).map((x) => html`<tr><td class="mc-main">${itemLink(x)}<div class="muted xs show-m">${[x.sku, x.brand, x.category].filter(Boolean).join(' · ')}</div></td><td class="small muted hide-m">${x.sku}</td><td class="small hide-m">${x.brand}</td><td class="small hide-m">${x.category}</td>${hasSheet ? html`<td class="num big mc-stock" data-l="Anlık stok">${x.sheetBal == null ? '—' : n(x.sheetBal)}</td>` : ''}<td class="num ${x.in == null ? 'hide-m' : ''}" data-l="Giriş">${x.in == null ? '—' : n(x.in)}</td><td class="num ${x.out == null ? 'hide-m' : ''}" data-l="Çıkış">${x.out == null ? '—' : n(x.out)}</td><td class="num ${hasSheet ? 'hide-m' : 'big mc-stock'}" data-l="${hasSheet ? 'Hareket neti' : 'Anlık stok'}">${x.net == null ? '—' : n(x.net)}</td><td class="nowrap small ${x.last ? '' : 'hide-m'}" data-l="Son hareket">${x.last ? trDate(x.last) : '—'}</td></tr>`)
           : html`<tr><td colspan="10">${emptyState('archive', 'Stok bilgisi yok', '')}</td></tr>`}
         </tbody></table></div>${more(rows.length)}`);
       wireSort(body, drawStock); wireItems(body); wireMore(drawStock);

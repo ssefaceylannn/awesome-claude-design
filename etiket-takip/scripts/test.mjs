@@ -699,6 +699,14 @@ await test('Depo/envanter tablosu: başlıklar tanınır, giriş/çıkış sayfa
   assert.deepEqual([1.234, new Date(Date.UTC(2026, 11, 3)), { formula: 'A1', result: 7 }, { richText: [{ text: 'Ör' }, { text: 'nek' }] }, null].map(cellValue), [1.234, '03.12.2026', 7, 'Örnek', '']);
   const x = parseTab('GİRİŞ', [['Tarih', 'SKU', 'Miktar'], ['03.12.2026', 'Z', 1.5], ['04.12.2026', 'Z', 1234]]);
   assert.deepEqual(x.moves.map((m) => m.in), [1.5, 1234]);
+  // Sunucu .xlsx okuyucu: sayfa adları, gizli sayfa, tarih, sayı, paylaşılan metin, boş biçimli hücreler atlanır
+  const { readXlsx } = await import('../netlify/lib/xlsx.js');
+  const xs = readXlsx((await import('node:fs')).readFileSync(new URL('./fixtures/ornek.xlsx', import.meta.url)));
+  assert.deepEqual(xs.map((w) => [w.name, w.hidden]), [['ANA GİRİŞ PANELİ', false], ['GİRİŞLER', true], ['KALAN', false]]);
+  assert.deepEqual(xs[0].rows.slice(1, 3), [['03.12.2026', '', '', 1001, 'Örnek Şişe & Kapak', 1.5, 'Örnek A.Ş.'], ['04.12.2026', '', '', 'A-2', 'Deneme Etiket', 1234]]);
+  assert.equal(xs[0].rows.length, 3);
+  const xm = parseTab(xs[0].name, xs[0].rows).moves;
+  assert.deepEqual(xm.map((m) => [m.date, m.sku, m.in, m.from]), [['2026-12-03', '1001', 1.5, 'Örnek A.Ş.'], ['2026-12-04', 'A-2', 1234, '']]);
   // Yönü belli olmayan Tarih + Miktar sayfası hareket sayılmaz (stok listesi)
   const y = parseTab('GÜNLÜK VERİ', [['Tarih', 'SKU', 'Ürün', 'Toplam'], ['03.12.2026', 'Z', 'Örnek', 40]]);
   assert.equal(y.kind, 'balance');

@@ -784,3 +784,73 @@ html.camx-open, html.camx-open body { overflow: hidden; }
 .perm-grid select[data-lv="none"] { color: var(--danger); }
 .perm-grid select[data-lv="edit"] { color: var(--ok); font-weight: 600; }
 .perm-grid td.def { color: var(--muted); font-size: .72rem; }
+
+/* ---------------------------------------------------------------- telefon düzeni */
+.show-m { display: none !important; }
+.iv-info summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+.iv-info summary::-webkit-details-marker { display: none; }
+.iv-presets .chips { display: flex; gap: 4px; }
+@media (max-width: 700px) {
+  .show-m { display: block !important; }
+  .btn.show-m, span.show-m { display: inline-flex !important; }
+  .hide-m { display: none !important; }
+  /* Üst şerit: kaydırınca yer kaplamasın, başlık menü düğmesiyle aynı satırda, alt yazı gizli */
+  .topbar { position: relative; padding: 10px 12px 10px; gap: 8px; }
+  .topbar .title { flex: 1 1 0; min-width: 0; }
+  .topbar .title h1 { font-size: 1.2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar .title small { display: none; }
+  .topbar .actions { flex-wrap: nowrap; overflow-x: auto; gap: 6px; scrollbar-width: none; padding-bottom: 2px; }
+  .topbar .actions::-webkit-scrollbar { display: none; }
+  .topbar .actions .btn { flex: none; }
+  .gsearch input.input { min-height: 40px; }
+  .page { padding: 12px 12px 40px; }
+  .stack { gap: 12px; }
+  .card-h { padding: 12px 14px; }
+  .card-b { padding: 12px 14px; }
+  /* Özet kartları: iki sütun, sığan rakamlar */
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .kpi { padding: 12px 12px 10px; }
+  .kpi .l { font-size: .74rem; gap: 6px; }
+  .kpi .l svg.kb { width: 28px; height: 28px; padding: 6px; border-radius: 8px; }
+  .kpi .v { font-size: clamp(1.15rem, 6.2vw, 1.6rem); margin-top: 6px; overflow-wrap: anywhere; }
+  .kpi .s { margin-top: 6px; padding-top: 6px; font-size: .72rem; }
+  /* Sekmeler: yatay kaydırılır, dokunması kolay */
+  .tabs { padding: 0 6px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs button { padding: 12px 10px; }
+  /* Depo/Envanter filtreleri: arama ve hızlı tarih hep görünür, gerisi "Filtreler" ile açılır */
+  .iv-filters .iv-more { display: none !important; }
+  .iv-filters.open .iv-more { display: flex !important; }
+  .iv-filters .iv-more .f { flex: 1 1 140px; }
+  .iv-filters .iv-more .f .input { width: 100%; }
+  .iv-presets { flex: 1 1 100%; min-width: 0; }
+  .iv-presets .chips { overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 2px; }
+  .iv-presets .chips::-webkit-scrollbar { display: none; }
+  .iv-presets .chips .btn { flex: none; }
+  /* Tablolar kart olarak: başlık yok, her satır bir kart, boş alanlar gizli */
+  .tw:has(> .t.mc) { max-height: none !important; overflow: visible; }
+  .t.mc thead { display: none; }
+  .t.mc, .t.mc tbody { display: block; }
+  .t.mc tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .t.mc td { display: block; padding: 0 !important; border: 0 !important; max-width: none !important; white-space: normal; }
+  .t.mc td:empty { display: none; }
+  .t.mc td[data-l] { font-size: .8rem; }
+  .t.mc td[data-l]::before { content: attr(data-l) ": "; color: var(--muted); font-weight: 500; }
+  .t.mc td.num { text-align: left; }
+  .t.mc td.mc-top { order: -2; font-size: .78rem; color: var(--muted); }
+  .t.mc td.mc-tab { order: -1; margin-left: auto; font-size: .72rem; }
+  .t.mc td.mc-main { flex: 1 1 100%; font-size: .95rem; }
+  .t.mc td.mc-qty { font-size: 1.05rem; }
+  .t.mc td.mc-stock { font-size: 1.1rem; }
+  .t.mc td[colspan] { flex: 1 1 100%; }
+  /* Tarih kısayolları tek satırda kayar; filtre listeleri ikişer ikişer tam genişlik */
+  .seg { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; min-width: 0; scrollbar-width: none; }
+  .row.wrap > .seg { flex: 1 1 100%; }
+  .seg::-webkit-scrollbar { display: none; }
+  .seg button { flex: none; }
+  .page .card-b .row.wrap > select.input { flex: 1 1 calc(50% - 8px); min-width: 0; }
+  .page .card-b .row.wrap > .search { flex: 1 1 100%; }
+  .row.wrap > :has(.date-in) { flex: 1 1 100%; min-width: 0; }
+  .row.wrap > .row:has(> .date-in) { flex: 1 1 100%; min-width: 0; flex-wrap: nowrap; }
+  .row:has(> .date-in) > .date-in { flex: 1 1 0; min-width: 0; width: auto; }
+}

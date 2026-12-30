@@ -7,6 +7,7 @@ import { DEFAULT_NOISE } from '../../public/assets/js/shared/matcher.js';
 import { createContext, computeOrder } from '../../public/assets/js/shared/calc.js';
 import { parseCsv } from '../../public/assets/js/shared/csv.js';
 import { resolveLevels, sanitizePerms, PAGES } from '../../public/assets/js/shared/pages.js';
+import { readXlsx } from '../lib/xlsx.js';
 import { parseSheetTabs, ymdOf } from '../../public/assets/js/shared/inventory.js';
 import { parseStockRows, matchStock, checkStock, stockSnapshot, uploadOrder, DEFAULT_STOCK_TIMES, STOCK_TIME_RANGE } from '../../public/assets/js/shared/stock.js';
 
@@ -759,16 +760,34 @@ async function invFetchTab(id, tab) {
   if (csv.length > 4_500_000) throw new HttpError(502, `“${tab.name || tab.gid}” sayfası çok büyük (4,5 MB üstü)`);
   return csv;
 }
-/** Tablonun tamamı .xlsx (yalnızca okuma; "Bağlantıya sahip olan herkes görüntüleyebilir" gerekir) */
-async function invFetchXlsx(id) {
+/** Tablonun tamamı .xlsx olarak indirilir ve sunucuda açılır; tarayıcıya yalnızca dolu hücreler gider (yalnızca okuma) */
+async function invFetchXlsx(id, ms = 8000) {
   let r;
-  try { r = await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`, { redirect: 'follow', signal: AbortSignal.timeout(25000) }); } catch { throw new HttpError(502, 'Google E-Tablolar’a ulaşılamadı, biraz sonra tekrar deneyin'); }
+  try { r = await fetch(`https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`, { redirect: 'follow', signal: AbortSignal.timeout(ms) }); } catch { throw new HttpError(502, 'Google E-Tablolar’a ulaşılamadı ya da tablo çok yavaş indi, biraz sonra tekrar deneyin'); }
   const type = r.headers.get('content-type') || '';
   if (!r.ok || /text\/html/i.test(type)) throw new HttpError(502, 'Tablo indirilemedi: tablonun “Bağlantıya sahip olan herkes görüntüleyebilir” olarak paylaşıldığından emin olun');
-  const buf = new Uint8Array(await r.arrayBuffer());
-  if (buf.length > 5_500_000) throw new HttpError(502, 'Tablo çok büyük (5,5 MB üstü); sekme sekme okunacak');
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length > 60_000_000) throw new HttpError(502, 'Tablo çok büyük (60 MB üstü)');
   if (buf[0] !== 0x50 || buf[1] !== 0x4b) throw new HttpError(502, 'Tablodan beklenmeyen cevap geldi (paylaşım ayarını kontrol edin)');
-  return buf;
+  try { return readXlsx(buf); } catch (e) { throw new HttpError(502, 'Tablo dosyası açılamadı: ' + e.message); }
+}
+const INV_CACHE_MS = 3 * 60 * 1000; // aynı tablo 3 dk içinde tekrar indirilmez ("Yenile" beklemeden indirir)
+/** Tabloyu oku ve sitede sakla (sayfa açılışında ve zamanlanmış görevde) */
+async function invRefresh(kind, ms) {
+  const cfg = await invConfig(kind);
+  if (!cfg.id) return null;
+  const sheets = await invFetchXlsx(cfg.id, ms);
+  const out = { id: cfg.id, at: new Date().toISOString(), sheets };
+  try { await setJSON(`invcache/${kind}`, out); } catch { /* önbellek yazılamazsa da cevap döner */ }
+  return out;
+}
+/** Zamanlanmış görev: Depo/Envanter tablolarını arka planda okuyup saklar (sayfa açılınca beklemeden gelsin) */
+export async function refreshInventoryCaches() {
+  const res = {};
+  for (const kind of INV_KINDS) {
+    try { const r = await invRefresh(kind, 12000); res[kind] = r ? r.sheets.length + ' sayfa' : 'bağlı değil'; } catch (e) { res[kind] = 'hata: ' + e.message; }
+  }
+  return res;
 }
 async function invListTabs(id) {
   try {
@@ -812,11 +831,19 @@ async function invRoute(path, m, url, req, user) {
     if (!tab.gid && !tab.name) throw new HttpError(400, 'Sayfa seçin');
     return json({ csv: await invFetchTab(cfg.id, tab), fetchedAt: nowIso() });
   }
-  if (sub === 'xlsx' && m === 'GET') {
+  if (sub === 'sheets' && m === 'GET') {
     const cfg = await invConfig(kind);
-    if (!cfg.id) throw new HttpError(400, kind === 'envanter' ? 'Önce Sipariş Stok Kontrol sayfasında tablo bağlantısını kaydedin' : 'Tablo bağlantısı yok');
-    const buf = await invFetchXlsx(cfg.id);
-    return new Response(buf, { status: 200, headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'cache-control': 'no-store' } });
+    if (!cfg.id) throw new HttpError(400, 'Tablo bağlantısı yok');
+    const force = url.searchParams.get('force') === '1';
+    const cache = await getJSON(`invcache/${kind}`, null);
+    if (!force && cache && cache.id === cfg.id && Date.now() - Date.parse(cache.at) < INV_CACHE_MS) return json({ ...cache, cached: true });
+    try {
+      return json(await invRefresh(kind, 8000));
+    } catch (e) {
+      // Google yavaş ya da ulaşılamıyorsa: son saklanan okuma (saatiyle) gösterilir
+      if (cache && cache.id === cfg.id) return json({ ...cache, cached: true, stale: true, warn: e.message });
+      throw e;
+    }
   }
   throw new HttpError(404, 'Bulunamadı');
 }

@@ -11,7 +11,7 @@ const FIELDS = [
   ['qty', /^(miktar|adet|adet sayisi|miktari|sayi|koli adedi|toplam adet|toplam)$/],
   ['type', /^(islem|islem turu|islem tipi|tur|tip|hareket|hareket turu|hareket tipi|giris\/cikis|giris cikis|durum)$/],
   ['from', /^(nereden|kimden|gonderen|tedarikci|tedarikci firma|firma|uretici|kaynak|cari|cari adi|satici|gelen yer|geldigi yer|depo|cikis deposu)$/],
-  ['to', /^(nereye|kime|alici|teslim alan|gonderilen|gittigi yer|musteri|giris deposu|hedef)$/],
+  ['to', /^(nereye|kime|alici|teslim alan|gonderilen|gittigi yer|musteri|giris deposu|hedef|cikilan yer|cikis yeri|cikan yer|gonderilen yer|kullanim yeri)$/],
   ['doc', /^(irsaliye|irsaliye no|fatura|fatura no|belge|belge no|evrak|evrak no|fis no|siparis no|lot|lot no|parti|parti no|seri no)$/],
   ['who', /^(kaydeden|personel|kullanici|sorumlu|teslim eden|islem yapan|kim)$/],
   ['brand', /^(marka|brand)$/],
