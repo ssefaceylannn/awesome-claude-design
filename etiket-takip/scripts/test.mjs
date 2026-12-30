@@ -706,27 +706,13 @@ await test('Menü yetkileri: özel ayar yoksa rol kuralları aynen, varsa sayfa 
   assert.equal(defaultLevel('izleyici', 'orders'), 'view');
   assert.equal(defaultLevel('personel', 'products'), 'view');
   assert.equal(defaultLevel('personel', 'upload'), 'edit');
-  assert.equal(defaultLevel('admin', 'panel'), 'edit');
-  assert.equal(defaultLevel('personel', 'panel'), 'none');
+  assert.equal(defaultLevel('admin', 'products'), 'edit');
   const perms = sanitizePerms({ ali: { orders: 'none', products: 'edit', yok: 'edit', upload: 'kötü' }, sefa: { orders: 'none' }, kimse: { orders: 'view' } }, ['ali', 'veli']);
   assert.deepEqual(perms, { ali: { orders: 'none', products: 'edit' } });
   const L = resolveLevels('ali', 'personel', false, perms);
   assert.deepEqual([L.orders, L.products, L.product, L.upload, L.dispatch], ['none', 'edit', 'edit', 'edit', 'edit']);
   const O = resolveLevels('sefa', 'admin', true, { sefa: { orders: 'none' } });
   assert.ok(Object.values(O).every((v) => v === 'edit'));
-});
-
-await test('Tablo Senkron günleri: Cumartesi→Cuma haftası, Pazar Pazartesi ile gider', async () => {
-  // api.mjs içindeki hesapla aynı formül
-  const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-  const DAYS = ['Cumartesi', 'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma'];
-  const dow = (ymd) => new Date(ymd + 'T12:00:00Z').getUTCDay();
-  const ws = (ymd) => addDays(ymd, -((dow(ymd) + 1) % 7));
-  const day = (ymd) => DAYS[(dow(ymd) + 1) % 7];
-  assert.deepEqual(['2026-12-26', '2026-12-27', '2026-12-28', '2027-01-01', '2027-01-02'].map((d) => [ws(d), day(d)]),
-    [['2026-12-26', 'Cumartesi'], ['2026-12-26', 'Pazar'], ['2026-12-26', 'Pazartesi'], ['2026-12-26', 'Cuma'], ['2027-01-02', 'Cumartesi']]);
-  const src = (await import('node:fs')).readFileSync(new URL('../netlify/functions/api.mjs', import.meta.url), 'utf8');
-  assert.ok(src.includes("const panelWeekStart = (ymd) => addDays(ymd, -((trDow(ymd) + 1) % 7));"));
 });
 
 console.log(`\n${passed} test geçti`);

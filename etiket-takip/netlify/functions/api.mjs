@@ -4,7 +4,7 @@ import { COOKIE, getSecret, parseUsers, passwordTag, readCookie, safeEqual, sign
 import { del, getJSON, listKeys, pmap, setJSON, update } from '../lib/store.js';
 import { fold, hashStr, isYmd, orderKey } from '../../public/assets/js/shared/text.js';
 import { DEFAULT_NOISE } from '../../public/assets/js/shared/matcher.js';
-import { createContext, computeOrder, aggregate } from '../../public/assets/js/shared/calc.js';
+import { createContext, computeOrder } from '../../public/assets/js/shared/calc.js';
 import { parseCsv } from '../../public/assets/js/shared/csv.js';
 import { resolveLevels, sanitizePerms, PAGES } from '../../public/assets/js/shared/pages.js';
 import { parseSheetTabs, ymdOf } from '../../public/assets/js/shared/inventory.js';
@@ -344,14 +344,12 @@ const WRITE_PAGES = [
   [/^check$/, ['orders', 'scan', 'calendar']],
   [/^(order|orders\/delete)$/, ['orders', 'resend', 'calendar']],
   [/^(batches\/delete|batch|dispatch)$/, ['upload']],
-  [/^panel\//, ['panel']],
   [/^resend\/done$/, ['resend']],
   [/^inv\/depo/, ['depo']],
   [/^inv\/envanter/, ['envanter']],
 ];
 const READ_PAGES = [
   [/^stock/, ['stock']],
-  [/^panel\//, ['panel']],
   [/^inv\/depo/, ['depo']],
   [/^inv\/envanter/, ['envanter']],
   [/^(dispatch|batches|batch\/refs)$/, ['upload']],
@@ -894,89 +892,6 @@ async function recordStock(items, by, src) {
  * içinde kalan, bugün henüz yapılmamış kontrol varsa: tabloyu okur, günün siparişleriyle karşılaştırır ve
  * özeti stockrun/<gün> kaydına yazar. Tabloya hiçbir şey yazılmaz, stok düşülmez.
  */
-// ------------------------------------------------------------------ üretim paneli (Google E-Tablolar, Apps Script)
-// Site her akşam 21:00'de günün üretim listesini (etiket + kampanya, SKU'ya göre) tablodaki Apps Script'e gönderir.
-// Cumartesi → Cuma; Pazar siparişleri Pazartesi'ye eklenir (tablodaki formül Pazar/Pazartesi'ye böler).
-// Cuma gönderiminden sonra haftanın TOPLAM'ı HAFTALIK VERİ'deki sıradaki haftaya aktarılır.
-const PANEL_DAYS = ['Cumartesi', 'Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma'];
-/** Gün (0 = Pazar) → tablodaki gün; haftanın Cumartesi'si */
-const trDow = (ymd) => new Date(ymd + 'T12:00:00Z').getUTCDay();
-const panelWeekStart = (ymd) => addDays(ymd, -((trDow(ymd) + 1) % 7));
-const panelDayOf = (ymd) => PANEL_DAYS[(trDow(ymd) + 1) % 7];
-const dmy = (ymd) => ymd.split('-').reverse().join('.');
-/** Tablodaki bir gün sütununa giden tarihler: Pazartesi = Pazar + Pazartesi */
-function panelDates(weekStart, day) {
-  const i = PANEL_DAYS.indexOf(day);
-  if (i < 0) throw new HttpError(400, 'Geçersiz gün');
-  if (day === 'Pazar' || day === 'Pazartesi') return [addDays(weekStart, 1), addDays(weekStart, 2)];
-  return [addDays(weekStart, i)];
-}
-/** Günlerin üretim listesi: SKU → adet (etiket + kampanya); SKU'su olmayan ürünler ayrıca */
-async function panelValues(dates) {
-  const config = await getConfig();
-  const ctx = createContext(config);
-  const days = await pmap(dates, 4, (d) => getJSON(`day/${d}`));
-  const orders = days.filter(Boolean).flatMap((d) => d.orders).filter((o) => !o.summary || (o.items || []).length);
-  const R = aggregate(orders, ctx);
-  const values = {}, rows = [], noSku = [];
-  for (const p of config.products) {
-    const a = R.products.get(p.id);
-    const qty = a ? a.labelUnits + a.campaignUnits : 0;
-    const sku = String(p.sku || '').trim().toUpperCase();
-    if (!sku) { if (qty) noSku.push({ name: p.name, qty }); continue; }
-    values[sku] = (values[sku] || 0) + qty;
-    rows.push({ sku, name: p.name, qty });
-  }
-  return { values, rows, noSku, orders: R.orders };
-}
-async function panelPost(body) {
-  const cfg = await getJSON('secret/panel');
-  if (!cfg || !cfg.url || !cfg.secret) throw new HttpError(400, 'Tablo bağlantısı kurulmadı (Tablo Senkron → Kurulum)');
-  let r;
-  try {
-    r = await fetch(cfg.url, { method: 'POST', redirect: 'follow', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, secret: cfg.secret }), signal: AbortSignal.timeout(60000) });
-  } catch (e) { throw new HttpError(502, 'Tabloya ulaşılamadı: ' + (e.message || e)); }
-  const text = await r.text();
-  let j;
-  try { j = JSON.parse(text); } catch { throw new HttpError(502, 'Tablodan beklenmeyen cevap geldi (Apps Script dağıtımı "Herkes" erişimli mi?)'); }
-  if (!j.ok) throw new HttpError(502, 'Tablo: ' + (j.error || 'hata'));
-  return j;
-}
-async function panelLog(entry) {
-  await update('panel/log', (cur) => [{ at: nowIso(), ...entry }, ...(Array.isArray(cur) ? cur : [])].slice(0, 120), []).catch(() => {});
-}
-async function panelSyncDay(weekStart, day, by) {
-  const dates = panelDates(weekStart, day);
-  const v = await panelValues(dates);
-  const r = await panelPost({ action: 'day', day, values: v.values, newWeek: day === 'Cumartesi', rangeLabel: `${dmy(weekStart)} ${dmy(addDays(weekStart, 6))}` });
-  await panelLog({ kind: 'day', weekStart, day, dates, by, ok: true, written: r.written, notInSheet: r.notInSheet || [], noSku: v.noSku.length, total: Object.values(v.values).reduce((a, b) => a + b, 0) });
-  return { ...r, dates, noSku: v.noSku };
-}
-async function panelSyncWeek(weekStart, by) {
-  const r = await panelPost({ action: 'week' });
-  const rec = { weekStart, weekEnd: addDays(weekStart, 6), week: r.week, red: r.red, at: nowIso(), by };
-  await setJSON('meta/panel-week', rec);
-  await panelLog({ kind: 'week', weekStart, by, ok: true, week: r.week, red: r.red });
-  return { ...r, ...rec };
-}
-/** Zamanlanmış: her gün 21:00 (Türkiye). Pazar atlanır (Pazartesi'ye eklenir). Cuma: hafta toplamı da aktarılır. */
-export async function runPanelDaily(now = new Date()) {
-  const today = new Date(now.getTime() + 3 * 3600e3).toISOString().slice(0, 10);
-  const cfg = await getJSON('secret/panel');
-  if (!cfg || !cfg.url) return { skipped: 'bağlantı yok' };
-  const day = panelDayOf(today);
-  if (day === 'Pazar') return { skipped: 'Pazar (Pazartesi ile gönderilir)' };
-  const ws = panelWeekStart(today);
-  try {
-    const r = await panelSyncDay(ws, day, 'otomatik');
-    if (day === 'Cuma') await panelSyncWeek(ws, 'otomatik');
-    return { ok: true, day, written: r.written };
-  } catch (e) {
-    await panelLog({ kind: day === 'Cuma' ? 'day+week' : 'day', weekStart: ws, day, by: 'otomatik', ok: false, error: String(e.message || e).slice(0, 300) });
-    return { ok: false, error: e.message };
-  }
-}
-
 export async function runDueStockChecks(now = new Date()) {
   const tr = new Date(now.getTime() + 3 * 3600e3);
   const date = tr.toISOString().slice(0, 10);
@@ -1174,56 +1089,6 @@ export default async (req) => {
     if (path === 'stock' && m === 'GET') return await getStock(user);
     // ---------------------------------------------------------------- depo / ürün envanter
     if (path.startsWith('inv/')) return await invRoute(path, m, url, req, user);
-    // ---------------------------------------------------------------- üretim paneli (Google E-Tablolar)
-    if (path.startsWith('panel/')) {
-      need(user, 'admin');
-      if (path === 'panel/setup' && m === 'GET') {
-        needOwner(user);
-        let cfg = await getJSON('secret/panel', {});
-        if (!cfg.secret) { cfg = { ...cfg, secret: Array.from(crypto.getRandomValues(new Uint8Array(18)), (b) => b.toString(16).padStart(2, '0')).join('') }; await setJSON('secret/panel', cfg); }
-        return json({ url: cfg.url || '', secret: cfg.secret, sheetUrl: cfg.sheetUrl || '' });
-      }
-      if (path === 'panel/setup' && m === 'PUT') {
-        needOwner(user);
-        const b = await body(req);
-        const url = str(b.url, 300);
-        if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) throw new HttpError(400, 'Apps Script web uygulaması adresi https://script.google.com/macros/s/…/exec biçiminde olmalı');
-        const sheetUrl = str(b.sheetUrl, 300);
-        if (sheetUrl && !/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[\w-]+/.test(sheetUrl)) throw new HttpError(400, 'Tablo bağlantısı geçersiz');
-        const cur = await getJSON('secret/panel', {});
-        await setJSON('secret/panel', { ...cur, url, sheetUrl });
-        await audit(user, 'tablo senkron kurulumu', url ? 'Apps Script adresi kaydedildi' : 'adres silindi');
-        return json({ ok: true });
-      }
-      if (path === 'panel/ping' && m === 'POST') return json(await panelPost({ action: 'ping' }));
-      if (path === 'panel/read' && m === 'GET') return json(await panelPost({ action: 'read' }));
-      if (path === 'panel/status' && m === 'GET') {
-        const cfg = await getJSON('secret/panel', {});
-        return json({ configured: !!(cfg.url && cfg.secret), sheetUrl: cfg.sheetUrl || '', log: await getJSON('panel/log', []), week: await getJSON('meta/panel-week'), ack: await getJSON('meta/panel-week-ack'), today: todayTR(), weekStart: panelWeekStart(todayTR()) });
-      }
-      if (path === 'panel/preview' && m === 'GET') {
-        const ws = url.searchParams.get('week'), day = url.searchParams.get('day');
-        if (!isYmd(ws) || panelDayOf(ws) !== 'Cumartesi') throw new HttpError(400, 'Hafta Cumartesi ile başlamalı');
-        const dates = panelDates(ws, day);
-        return json({ dates, ...(await panelValues(dates)) });
-      }
-      if (path === 'panel/sync' && m === 'POST') {
-        const b = await body(req);
-        if (!isYmd(b.week) || panelDayOf(b.week) !== 'Cumartesi') throw new HttpError(400, 'Hafta Cumartesi ile başlamalı');
-        try { return json(await panelSyncDay(b.week, String(b.day), user.u)); }
-        catch (e) { await panelLog({ kind: 'day', weekStart: b.week, day: b.day, by: user.u, ok: false, error: String(e.message).slice(0, 300) }); throw e; }
-      }
-      if (path === 'panel/week' && m === 'POST') {
-        const b = await body(req);
-        const ws = isYmd(b.week) ? b.week : panelWeekStart(todayTR());
-        try { return json(await panelSyncWeek(ws, user.u)); }
-        catch (e) { await panelLog({ kind: 'week', weekStart: ws, by: user.u, ok: false, error: String(e.message).slice(0, 300) }); throw e; }
-      }
-      if (path === 'panel/ack' && m === 'POST') {
-        await setJSON('meta/panel-week-ack', { at: nowIso(), by: user.u });
-        return json({ ok: true });
-      }
-    }
     if (path === 'stock/history' && m === 'GET') {
       const date = url.searchParams.get('date');
       if (!isYmd(date)) throw new HttpError(400, 'Geçersiz tarih');

@@ -22,7 +22,6 @@ export const PAGES = [
   { id: 'products', label: 'Ürünler & Sıra', group: 'Katalog & Kurallar', icon: 'box', role: 'izleyici', edit: 'admin' },
   { id: 'matching', label: 'Ürün Eşleştirme', group: 'Katalog & Kurallar', icon: 'link', role: 'izleyici', edit: 'admin' },
   { id: 'campaigns', label: 'Kampanyalar', group: 'Katalog & Kurallar', icon: 'tag', role: 'izleyici', edit: 'admin' },
-  { id: 'panel', label: 'Tablo Senkron', group: 'Sistem', icon: 'sheet', role: 'admin', edit: 'admin' },
   { id: 'settings', label: 'Ayarlar & Kayıtlar', group: 'Sistem', icon: 'settings', role: 'izleyici', edit: 'admin' },
 ];
 // Menüde görünmeyen, adresle açılan sayfalar (yetkisi bağlı olduğu sayfadan gelir)

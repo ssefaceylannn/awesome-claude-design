@@ -90,46 +90,8 @@ function stack() {
   return s;
 }
 
-// ------------------------------------------------------------------ tablo senkron: "haftalık liste bitti" + hata
-let pst = null, pcard = null;
-export async function refreshPanelReminder() {
-  if (levelOf('panel') === 'none') return null;
-  try { pst = await api.get('panel/status'); } catch { return pst; }
-  drawPanel();
-  return pst;
-}
-function drawPanel() {
-  if (!pst || !pst.configured) { if (pcard) { pcard.remove(); pcard = null; } return; }
-  const done = pst.week && (!pst.ack || pst.ack.at < pst.week.at);
-  const auto = (pst.log || []).find((l) => l.by === 'otomatik');
-  const failed = auto && !auto.ok && (!pst.ack || pst.ack.at < auto.at);
-  const onPanel = location.hash.startsWith('#/panel');
-  if ((!done && !failed) || (onPanel && !done)) { if (pcard) { pcard.remove(); pcard = null; } return; }
-  if (!pcard) { pcard = document.createElement('div'); pcard.className = 'remind'; pcard.setAttribute('role', 'alert'); stack().appendChild(pcard); }
-  const dm = (ymd) => ymd.split('-').reverse().join('.');
-  mount(pcard, failed ? html`
-    <div class="remind-h">${icon('alert')}<b>Tablo senkronu başarısız</b></div>
-    <div class="remind-s">${dm(auto.at.slice(0, 10))} 21:00 otomatik gönderim yapılamadı: ${auto.error}</div>
-    <div class="remind-b"><button class="btn sm primary" data-p="go">${icon('sheet')}Tablo Senkron'a git</button><button class="btn sm ghost" data-p="ack">Gördüm</button></div>` : html`
-    <div class="remind-h">${icon('check')}<b>Haftalık liste bitti</b></div>
-    <div class="remind-s">${dm(pst.week.weekStart)} – ${dm(pst.week.weekEnd)} haftası tamamlandı; TOPLAM ${pst.week.week}. haftaya aktarıldı. Tabloyu indirebilirsiniz.</div>
-    <div class="remind-b">${pst.sheetUrl ? html`<a class="btn sm primary" href="${pst.sheetUrl}" target="_blank" rel="noopener noreferrer">${icon('sheet')}Tabloyu aç</a>` : ''}<button class="btn sm" data-p="ack">${icon('check')}İndirdim</button><button class="btn sm ghost" data-p="go">Ayrıntı</button></div>`);
-}
-
 /** Uygulama açılışında bir kez çağrılır */
 export function startResendReminder({ go, badge }) {
-  if (levelOf('panel') !== 'none') {
-    document.addEventListener('click', async (e) => {
-      const b = e.target.closest('.remind [data-p]');
-      if (!b) return;
-      e.preventDefault();
-      if (b.dataset.p === 'go') { go('panel'); return; }
-      try { await api.post('panel/ack'); await refreshPanelReminder(); toast('Kaydedildi', 'ok'); } catch (err) { toast(err.message, 'err'); }
-    });
-    window.addEventListener('hashchange', () => drawPanel());
-    setInterval(refreshPanelReminder, 30 * 60e3);
-    refreshPanelReminder();
-  }
   if (levelOf('resend') === 'none') return;
   navigate = go; onBadge = badge;
   document.addEventListener('click', async (e) => {
