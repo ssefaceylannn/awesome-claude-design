@@ -1,7 +1,7 @@
 // Google E-Tablolar dosyaları: bir kez kullanılan kurulum dosyası (.xlsx, formüllü) ve her gün "Veri" sayfasının
 // yerine içe aktarılan güncel CSV. Site hiçbir Google tablosuna yazmaz; dosyaları kullanıcı kendisi yükler.
 // Görünüm: tüm sayfalar Calibri 11, dolu alanlarda tüm kenarlıklar açık; grafik alanlarında kenarlık yok.
-// Büyük grafikler SPARKLINE formülüdür (Google E-Tablolar'da çizilir; Excel'de yerine kısa bir not görünür).
+// Rapor grafikleri sayılı çubuklardır (█, her programda görünür); Tahmin sayfasındaki küçük grafikler SPARKLINE (Google).
 // Çubuklu tablolar (█) her programda görünür.
 import { download, today, addDays } from './ui.js';
 import { api, state } from './api.js';
@@ -36,7 +36,6 @@ const fill = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } }
 const ymdToDate = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s)); return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : s; };
 const NUM = '#,##0', DEC = '#,##0.0', DATE = 'dd.mm.yyyy', PCT = '▲ 0%;▼ 0%;0%';
 const V = 'Veri!';
-const SPARK_NOTE = '"(Bu grafik Google E-Tablolar\'da görünür)"';
 // Renkler tahmindeki "Yükseliyor / Düşüyor" eşiğiyle aynı: ±%5 altı değişim renksiz (yatay)
 const first = (ref) => ref.split(':')[0];
 const UP_DOWN = (ref) => ({ ref, rules: [
@@ -105,7 +104,7 @@ export async function downloadWorkbook(data) {
 
   // ================================================================ Rapor
   const R = wb.addWorksheet('Rapor', { views: [{ showGridLines: false }], properties: { tabColor: { argb: C.green } } });
-  R.columns = [{ width: 44 }, { width: 18 }, { width: 16 }, { width: 14 }, { width: 34 }, { width: 14 }, { width: 24 }];
+  R.columns = [{ width: 44 }, { width: 18 }, { width: 16 }, { width: 14 }, { width: 34 }, { width: 14 }, { width: 28 }];
   band(R, 'A1:G1', 'SATIŞ RAPORU', C.dark); R.getRow(1).height = 26;
   R.mergeCells('A2:G2');
   put(R, 'A2', `="Son güncelleme: "&IF(ISNUMBER(${V}B${G_ROW}),TEXT(${V}B${G_ROW},"dd.mm.yyyy"),"-")&"   ·   Veriler siteye yüklenen etiketlerden gelir."&IF(ISNUMBER(${V}B${D_START}),"","   ⚠ Tarihler metin olarak gelmiş: CSV içe aktarılırken 'Metni sayılara, tarihlere ve formüllere dönüştür' işaretli olmalı.")`, { color: C.muted });
@@ -156,11 +155,6 @@ export async function downloadWorkbook(data) {
   });
   R.addConditionalFormatting(UP_DOWN('D12:D17'));
 
-  // --- Grafik: son 60 gün (E10:G17, kenarlıksız)
-  band(R, 'E10:G10', '=IF($B$5="Tümü","GRAFİK  ·  günlük sipariş, son 60 gün","GRAFİK  ·  günlük satılan adet, son 60 gün")');
-  R.mergeCells('E11:G17');
-  put(R, 'E11', `=IFERROR(SPARKLINE('Günlük'!B3:B62,{"charttype","column";"color","#166534";"empty","zero"}),${SPARK_NOTE})`, { align: 'center' });
-
   // --- Tahmin (A19:D33)
   band(R, 'A19:D19', '=IF($B$5="Tümü","TAHMİN  ·  sipariş sayısı ne zaman artar, ne zaman azalır?","TAHMİN  ·  "&$B$5&" satışı ne zaman artar, ne zaman azalır?")');
   const g = (c) => `IF($Y$9=0,"",IF(INDEX(${V}$${c}:$${c},$Y$9)="","",INDEX(${V}$${c}:$${c},$Y$9)))`;
@@ -194,9 +188,25 @@ export async function downloadWorkbook(data) {
   for (const r of [31, 32, 33]) R.getRow(r).height = 30;
 
   // --- Grafik: sonraki 30 gün (E19:G24, kenarlıksız)
-  band(R, 'E19:G19', '=IF($B$5="Tümü","GRAFİK  ·  sonraki 30 gün, günlük sipariş tahmini","GRAFİK  ·  sonraki 30 gün, günlük adet tahmini")', C.purple);
-  R.mergeCells('E20:G24');
-  put(R, 'E20', `=IFERROR(SPARKLINE('Günlük'!E3:E32,{"charttype","column";"color","#6d28d9";"empty","zero"}),${SPARK_NOTE})`, { align: 'center' });
+  // --- Grafik (sayılı): son 8 haftanın gerçekleşeni + sonraki 4 haftanın tahmini (E10:G23)
+  // Çubuklar metin (█) olduğu için her programda görünür; her çubuğun yanında sayısı yazar.
+  band(R, 'E10:G10', '=IF($B$5="Tümü","GRAFİK  ·  haftalık sipariş: son 8 hafta ve 4 hafta tahmin","GRAFİK  ·  haftalık satılan adet: son 8 hafta ve 4 hafta tahmin")');
+  heads(R, 11, ['Hafta', '=IF($B$5="Tümü","Sipariş","Adet")', 'Grafik'], 5);
+  const wk = (a, b) => `IF(${isAll},SUMIFS(${V}$H:$H,${V}$A:$A,"${T.day}",${V}$B:$B,">="&(${a}),${V}$B:$B,"<="&(${b})),SUMIFS(${V}$G:$G,${V}$A:$A,"${T.sale}",${V}$C:$C,${sel},${V}$B:$B,">="&(${a}),${V}$B:$B,"<="&(${b})))`;
+  const lbl = (a, b, tail) => `=TEXT(${a},"dd.mm")&" – "&TEXT(${b},"dd.mm")${tail ? `&"  ${tail}"` : ''}`;
+  for (let k = 8; k >= 1; k--) {
+    const r = 12 + 8 - k, a = `$Y$10-${7 * k - 1}`, b = `$Y$10-${7 * (k - 1)}`;
+    put(R, `E${r}`, lbl(a, b, k === 1 ? '(son hafta)' : ''));
+    put(R, `F${r}`, '=' + wk(a, b), { fmt: NUM, bold: k === 1 });
+    put(R, `G${r}`, `=IFERROR(REPT("█",ROUND(F${r}/MAX($F$12:$F$23)*15,0)),"")`, { color: C.green });
+  }
+  ['AF', 'AG', 'AH', 'AI'].forEach((c, w) => {
+    const r = 20 + w, a = `$Y$10+${7 * w + 1}`, b = `$Y$10+${7 * w + 7}`;
+    put(R, `E${r}`, lbl(a, b, 'tahmin'), { color: C.purple });
+    put(R, `F${r}`, '=' + g(c), { fmt: NUM, color: C.purple });
+    put(R, `G${r}`, `=IFERROR(IF(F${r}="","",REPT("█",ROUND(F${r}/MAX($F$12:$F$23)*15,0))),"")`, { color: C.purple });
+    for (const col of 'EFG') R.getCell(`${col}${r}`).fill = fill('FFF3EEFD');
+  });
 
   // --- En çok satan 10 ürün (E26:G37)
   band(R, 'E26:G26', 'EN ÇOK SATAN 10 ÜRÜN  ·  seçili dönem');
@@ -206,7 +216,7 @@ export async function downloadWorkbook(data) {
     const r = 27 + k;
     put(R, `E${r}`, `=IFERROR(IF(LARGE(${K},${k})<1,"",${k}&". "&INDEX(${UA},MATCH(LARGE(${K},${k}),${K},0))),"")`);
     put(R, `F${r}`, `=IFERROR(IF(LARGE(${K},${k})<1,"",INT(LARGE(${K},${k}))),"")`, { fmt: NUM });
-    put(R, `G${r}`, `=IFERROR(REPT("█",ROUND(F${r}/MAX($F$28:$F$37)*18,0)),"")`, { color: C.green });
+    put(R, `G${r}`, `=IFERROR(REPT("█",ROUND(F${r}/MAX($F$28:$F$37)*15,0)),"")`, { color: C.green });
   }
 
   // --- Stok ve kapasite (A35:D44)
@@ -224,10 +234,9 @@ export async function downloadWorkbook(data) {
     const k = i + 1, r = 41 + i;
     put(R, `E${r}`, d);
     put(R, `F${r}`, `=IFERROR(IF(${isAll},SUMIFS(${V}$H:$H,${V}$A:$A,"${T.day}",${rng()},${V}$O:$O,${k}),SUMIFS(${V}$G:$G,${V}$A:$A,"${T.sale}",${V}$C:$C,${sel},${rng()},${V}$O:$O,${k}))/COUNTIFS(${V}$A:$A,"${T.day}",${rng()},${V}$O:$O,${k}),0)`, { fmt: DEC });
-    put(R, `G${r}`, `=IFERROR(REPT("█",ROUND(F${r}/MAX($F$41:$F$47)*18,0)),"")`, { color: C.green });
+    put(R, `G${r}`, `=IFERROR(REPT("█",ROUND(F${r}/MAX($F$41:$F$47)*15,0)),"")`, { color: C.green });
   });
-  for (let r = 11; r <= 17; r++) R.getRow(r).height = 22;
-  finish(R, 47, 7, ['A3:G3', 'A9:G9', 'A18:G18', 'E11:G17', 'E20:G24', 'E25:G25', 'A34:D34', 'E38:G38', 'A45:D47']);
+  finish(R, 47, 7, ['A3:G3', 'A9:G9', 'A18:D18', 'E24:G25', 'A34:D34', 'E38:G38', 'A45:D47']);
 
   // ================================================================ Tahmin
   const TH = wb.addWorksheet('Tahmin', { views: [{ state: 'frozen', ySplit: 4, xSplit: 1, showGridLines: false }], properties: { tabColor: { argb: C.purple } } });
@@ -381,7 +390,7 @@ export async function downloadWorkbook(data) {
     ['DİKKAT', 'h'],
     ['• "Veri" sayfasının satır düzenini değiştirmeyin (satır eklemeyin/silmeyin); diğer sayfalar bu sayfaya bağlıdır.'],
     ['• Rapor sayfasında yalnızca sarı hücreleri değiştirin: ürün seçimi ve tarih aralığı.'],
-    ['• Büyük grafikler Google E-Tablolar\'da çizilir (Excel\'de açarsanız yerlerinde kısa bir not görünür).'],
+    ['• Tahmin sayfasındaki küçük çizgi grafikler Google E-Tablolar\'da çizilir; diğer grafikler (█ çubuklar) her programda görünür.'],
   ];
   help.forEach(([t, k], i) => {
     const c = H.getCell(i + 1, 1);
