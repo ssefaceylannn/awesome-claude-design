@@ -856,7 +856,6 @@ html.camx-open, html.camx-open body { overflow: hidden; }
 }
 
 /* Reçete & Kapasite / Raporlar */
-.cap-bn { color: var(--danger); font-weight: 600; }
 .rp-chart svg { width: 100%; height: auto; display: block; }
 .rp-chart .ln { fill: none; stroke: var(--brand); stroke-width: 2; }
 .rp-chart .ln.fc { stroke: var(--violet); stroke-dasharray: 5 4; }

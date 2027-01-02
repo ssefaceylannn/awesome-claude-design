@@ -146,12 +146,9 @@ export default async function capacityPage(ctx) {
     const rank = (r) => (r.mode === 'made' || r.mode === 'ready' ? 0 : r.mode === 'none' ? 1 : 2);
     rows.sort((a, b) => rank(a) - rank(b) || (a.daysLeft === b.daysLeft ? b.daily - a.daily : a.daysLeft - b.daysLeft) || collator.compare(a.product.name, b.product.name));
     const body = fresh('#cBody');
-    mount(body, html`<div class="tw" style="max-height:70vh"><table class="t mc"><thead><tr><th>Ürün</th><th>Malzemeler (stok → yeter)</th><th class="num">Satışa hazır stok</th><th class="num">Yapılabilir</th><th class="num">Toplam</th><th class="num">Günlük satış</th><th>Yeter</th><th class="num">Karşılar</th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
+    mount(body, html`<div class="tw" style="max-height:70vh"><table class="t mc"><thead><tr><th>Ürün</th><th class="num">Satışa hazır stok</th><th class="num">Yapılabilir</th><th class="num">Toplam</th><th class="num">Günlük satış</th><th>Yeter</th><th class="num">Karşılar</th>${canEdit ? html`<th></th>` : ''}</tr></thead><tbody>
       ${rows.length ? rows.map((r) => html`<tr>
-        <td class="mc-main"><b>${r.product.name}</b><div class="muted xs">${[r.product.sku, r.product.brand].filter(Boolean).join(' · ')}</div><span class="badge ${r.mode === 'made' ? 'info' : r.mode === 'ready' ? 'violet' : ''}">${MODES[r.mode]}</span></td>
-        <td class="small" data-l="Malzemeler" style="min-width:220px;max-width:330px">${r.mode === 'made' ? r.items.map((x) => html`<div class="${r.bottleneck === x && r.items.length > 1 ? 'cap-bn' : ''}" title="${x.shared ? `Ortak malzeme: stokun %${Math.round(x.share * 100)}'i bu ürüne ayrıldı (satış oranına göre). Tek başına kullanılsa ${n(x.solo)} adet yeterdi.` : ''}">${num1(x.qty)}× ${x.name}${x.found ? '' : html` <span class="badge err">depoda yok</span>`}: <span class="muted">${n(x.stock)}${x.shared ? html` (%${Math.round(x.share * 100)} pay)` : ''}</span> → <b>${n(x.can)}</b></div>`)
-          : r.mode === 'ready' ? (r.rec.ready ? html`<div>Depodaki hazır ürün: ${r.readyName}: <b>${n(r.readyStock)}</b></div>` : html`<span class="muted">Hazır alınıyor</span>`)
-          : r.mode === 'skip' ? html`<span class="muted">Takip edilmiyor</span>` : html`<span class="muted">Reçete tanımlanmadı</span>`}</td>
+        <td class="mc-main"><b>${r.product.name}</b><div class="muted xs">${[r.product.sku, r.product.brand].filter(Boolean).join(' · ')}</div><div class="row wrap" style="gap:6px;margin-top:3px"><span class="badge ${r.mode === 'made' ? 'info' : r.mode === 'ready' ? 'violet' : ''}">${MODES[r.mode]}</span>${(r.mode === 'made' && r.items.length) || (r.mode === 'ready' && r.rec.ready) ? html`<button type="button" class="btn ghost sm" data-info="${r.id}" title="Malzeme ayrıntısı">${icon('info')}${r.mode === 'made' ? `Malzemeler (${r.items.length})` : 'Ayrıntı'}</button>` : ''}</div></td>
         <td class="num" data-l="Satışa hazır stok">${finished ? n(r.finished || 0) : '—'}</td>
         <td class="num" data-l="Yapılabilir">${r.mode === 'made' ? n(r.makeable) : r.mode === 'ready' && r.rec.ready ? '+' + n(r.readyStock) : '—'}</td>
         <td class="num big mc-stock" data-l="Toplam">${n(r.total)}</td>
@@ -159,9 +156,26 @@ export default async function capacityPage(ctx) {
         <td class="nowrap" data-l="Yeter">${daysBadge(r.daysLeft)}<div class="muted xs">${until(r.daysLeft)}</div></td>
         <td class="num" data-l="Karşılar">${r.ordersLeft == null ? '—' : html`${n(Math.floor(r.ordersLeft))} <span class="muted xs">sipariş</span>`}</td>
         ${canEdit ? html`<td class="nowrap">${r.mode === 'none' ? html`<button class="btn sm" data-edit="${r.id}">${icon('plus')}Reçete ekle</button>` : html`<button class="btn sm icon" data-edit="${r.id}" title="Reçeteyi düzenle" aria-label="Reçeteyi düzenle">${icon('edit')}</button>`}</td>` : ''}
-      </tr>`) : html`<tr><td colspan="9">${emptyState('box', filter === 'recipe' ? 'Henüz reçete yok' : 'Ürün yok', filter === 'recipe' ? (canEdit ? '“Reçete bekleyenler” ya da “Tümü” sekmesinden bir ürün seçip “Reçete ekle” ile malzemelerini girin.' : 'Bir yöneticinin ürün reçetelerini girmesi gerekiyor.') : '')}</td></tr>`}
+      </tr>`) : html`<tr><td colspan="8">${emptyState('box', filter === 'recipe' ? 'Henüz reçete yok' : 'Ürün yok', filter === 'recipe' ? (canEdit ? '“Reçete bekleyenler” ya da “Tümü” sekmesinden bir ürün seçip “Reçete ekle” ile malzemelerini girin.' : 'Bir yöneticinin ürün reçetelerini girmesi gerekiyor.') : '')}</td></tr>`}
     </tbody></table></div>`);
-    body.addEventListener('click', (e) => { const b = e.target.closest('[data-edit]'); if (b) editRecipe(b.dataset.edit); });
+    body.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-edit]'); if (b) return editRecipe(b.dataset.edit);
+      const inf = e.target.closest('[data-info]'); if (inf) showParts(inf.dataset.info);
+    });
+  }
+
+  /** Bilgi kutusu: ürünün malzemeleri, stokları ve her birinin kaç ürüne yettiği */
+  function showParts(pid) {
+    const r = result.rows.find((x) => x.id === pid);
+    if (!r) return;
+    const body = r.mode === 'ready'
+      ? html`<p class="small">Bu ürün hazır alınıyor. Depodaki hazır ürün: <b>${r.readyName}</b> · stok <b>${n(r.readyStock)}</b>. Bu stok, satışa hazır stokla birlikte toplama eklenir.</p>`
+      : html`<div class="tw"><table class="t mc"><thead><tr><th>Malzeme</th><th class="num">Ürün başına</th><th class="num">Depo stoku</th><th class="num">Bu ürüne ayrılan</th><th class="num">Kaç ürüne yeter</th></tr></thead><tbody>
+          ${r.items.map((x) => html`<tr><td class="mc-main">${x.name}${x.found ? '' : html` <span class="badge">depoda bulunamadı</span>`}</td><td class="num" data-l="Ürün başına">${num1(x.qty)}${x.unit ? ' ' + x.unit : ''}</td><td class="num" data-l="Depo stoku">${n(x.stock)}</td>
+            <td class="num" data-l="Bu ürüne ayrılan">${x.shared ? html`${n(x.alloc)} <span class="muted xs">(%${Math.round(x.share * 100)})</span>` : html`<span class="muted">tamamı</span>`}</td><td class="num big mc-stock" data-l="Kaç ürüne yeter">${n(x.can)}</td></tr>`)}
+        </tbody></table></div>
+        <p class="small muted" style="margin-top:10px">Yapılabilir adet (<b>${n(r.makeable)}</b>) en az yeten malzemeye göre belirlenir${r.items.length > 1 && r.bottleneck ? html`: <b>${r.bottleneck.name}</b>` : ''}.${r.items.some((x) => x.shared) ? ' Birden çok üründe kullanılan malzemenin stoku, ürünlerin satış hızına göre paylaştırılır.' : ''}</p>`;
+    modal({ title: `Malzemeler · ${r.product.name}`, size: 'lg', body });
   }
 
   function drawParts() {
