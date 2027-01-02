@@ -121,3 +121,50 @@ export function scoreLogs(logs, actual, until, addDays) {
   for (const x of byId.values()) { x.wape = x.act ? x.err / x.act : null; x.bias = x.act > 0 && x.fc > 0 ? x.act / x.fc : 1; }
   return { byId, overall: { fc: F, act: A, wape: A ? E / A : null } };
 }
+
+/**
+ * Tüm tahmin seti (site Tahmin sekmesi ve E-Tablolar dosyası aynı hesabı kullanır).
+ * allDays: [{ date, has, orders, p:{id:[units,...]} }] (takvim sırası), logs: kayıtlı tahminler, addDays(ymd,n)
+ * Baştaki/sondaki etiket yüklenmemiş günler çıkarılır. En çok satan `top` ürün için tahmin yapılır.
+ */
+export function forecastSet(allDays, logs, addDays, { top = 40, h = 30 } = {}) {
+  const first = allDays.findIndex((d) => d.has);
+  let last = allDays.length - 1;
+  while (last >= 0 && !allDays[last].has) last--;
+  const days = first < 0 ? [] : allDays.slice(first, last + 1);
+  const end = days.length ? days[days.length - 1].date : allDays.length ? allDays[allDays.length - 1].date : '';
+  const dow0 = days.length ? new Date(days[0].date + 'T00:00:00Z').getUTCDay() : 0;
+  const byDate = new Map(allDays.map((d) => [d.date, d]));
+  const actual = (id, d) => { const x = byDate.get(d); if (!x || !x.has) return null; return id === '__total' ? x.orders : ((x.p || {})[id] || [0])[0]; };
+  const sc = scoreLogs(logs || [], actual, end, addDays);
+  const totals = new Map();
+  for (const d of days) for (const [id, v] of Object.entries(d.p || {})) totals.set(id, (totals.get(id) || 0) + v[0]);
+  const ids = [...totals.entries()].filter(([, u]) => u > 0).sort((a, b) => b[1] - a[1]).slice(0, top).map(([id]) => id);
+  const mk = (id, y) => { const s = sc.byId.get(id); const bias = s && s.act >= 20 ? s.bias : 1; return { id, f: forecast(y, dow0, h, { bias }), past: s || null, y }; };
+  const total = mk('__total', days.map((d) => d.orders || 0));
+  const items = ids.map((id) => mk(id, days.map((d) => ((d.p || {})[id] || [0])[0])));
+  return { total, items, days, start: days.length ? days[0].date : end, end, overall: sc.overall, enough: days.length >= 14 };
+}
+
+const DOW_TR = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+/**
+ * Okunur özet: ne zaman artar/azalır, ne kadara çıkar. x: forecastSet öğesi, end: son veri günü
+ * Dönüş: { dir, change, weeks[4], peak:{date,v}, low:{date,v}, busyDow, calmDow }
+ */
+export function describe(x, end, addDays) {
+  const f = x.f, fc = f.fc;
+  const change = f.last30 > 0 ? f.next30 / f.last30 - 1 : null;
+  const dir = change == null ? '' : change >= 0.05 ? 'up' : change <= -0.05 ? 'down' : 'flat'; // ±%5 altı: yatay
+  const weeks = [0, 1, 2, 3].map((w) => fc.slice(w * 7, w * 7 + 7).reduce((a, b) => a + b, 0));
+  let pi = 0, li = 0;
+  fc.forEach((v, i) => { if (v > fc[pi]) pi = i; if (v < fc[li]) li = i; });
+  const day = (i) => addDays(end, i + 1);
+  // Haftanın günü: son 8 haftanın ortalaması
+  const y = x.y, n = y.length, by = Array.from({ length: 7 }, () => []);
+  const d0 = new Date(addDays(end, -(n - 1)) + 'T00:00:00Z').getUTCDay();
+  for (let i = Math.max(0, n - 56); i < n; i++) by[(d0 + i) % 7].push(y[i]);
+  const avg = by.map((a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0));
+  let bi = 0, ci = 0;
+  avg.forEach((v, i) => { if (v > avg[bi]) bi = i; if (v < avg[ci]) ci = i; });
+  return { dir, change, weeks, peak: { date: day(pi), v: fc[pi] || 0 }, low: { date: day(li), v: fc[li] || 0 }, busyDow: DOW_TR[bi], calmDow: DOW_TR[ci] };
+}

@@ -809,4 +809,29 @@ await test('E-Tablolar veri düzeni: sabit bloklar, yalnızca tam sayı ve ISO t
   assert.ok(csv.startsWith('Tür,Tarih,Ad'));
 });
 
+await test('E-Tablolar tahmin sütunları ve sonraki 30 gün satırları', async () => {
+  const { buildSheetRows, G_ROW, P_START, T, TOTAL_NAME, DIR } = await import('../public/assets/js/shared/gsheet.js');
+  const { forecastSet, describe } = await import('../public/assets/js/shared/forecast.js');
+  const add = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const days = Array.from({ length: 70 }, (_, i) => { const u = 10 + Math.round(i / 5); return { date: add('2026-10-01', i), has: true, orders: u, units: u, p: { a: [u, u] }, st: {} }; });
+  const fc = forecastSet(days, [], add, { top: 5, h: 30 });
+  assert.ok(fc.enough);
+  const { rows } = buildSheetRows({ products: [{ id: 'a', name: 'Örnek' }], days, fc, describe, today: '2026-12-10' });
+  const g = rows[G_ROW - 1], p = rows[P_START - 1];
+  assert.equal(g[2], TOTAL_NAME);
+  assert.equal(g[20], DIR.up); // artan seri
+  assert.ok(g[18] > g[15]); // sonraki 30 > son 30
+  assert.equal(p[20], DIR.up);
+  assert.ok(/artış bekleniyor/.test(p[35]));
+  for (const r of [g, p]) for (const v of r.slice(15, 35)) assert.ok(v === '' || Number.isInteger(v) || typeof v === 'string', String(v));
+  const fd = rows.filter((r) => r[0] === T.fcDay);
+  assert.equal(fd.length, 60);
+  assert.equal(fd[0][1], add(days[69].date, 1));
+  assert.equal(fd[30][2], 'Örnek');
+  // 14 günden az veri: tahmin sütunları boş
+  const few = buildSheetRows({ products: [{ id: 'a', name: 'Örnek' }], days: days.slice(0, 10), fc: forecastSet(days.slice(0, 10), [], add), describe, today: '2026-12-10' });
+  assert.equal(few.rows[G_ROW - 1][20], '');
+  assert.equal(few.rows.filter((r) => r[0] === T.fcDay).length, 0);
+});
+
 console.log(`\n${passed} test geçti`);

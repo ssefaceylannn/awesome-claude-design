@@ -4,7 +4,7 @@ import { html, mount, icon, n, toast, busy, emptyState, trDate, addDays, today, 
 import { api, fetchSalesDaily, fetchAllSales } from '../core/api.js';
 import { sheetData, downloadCsv, downloadWorkbook } from '../core/gsheet.js';
 import { barChart } from '../core/widgets.js';
-import { forecast, scoreLogs, METHODS } from '../shared/forecast.js';
+import { forecastSet, METHODS } from '../shared/forecast.js';
 import { fold } from '../shared/text.js';
 
 const PREF = 'et-reports';
@@ -223,24 +223,11 @@ export default async function reportsPage(ctx) {
     if (fcCache) return fcCache;
     const hst = await loadHistory();
     const lg = await loadLogs();
-    // Baştaki ve sondaki etiket yüklenmemiş günler sayılmaz (henüz yüklenmemiş gün "0 satış" sanılmasın)
-    const first = hst.days.findIndex((d) => d.has);
-    let last = hst.days.length - 1;
-    while (last >= 0 && !hst.days[last].has) last--;
-    const days = first < 0 ? [] : hst.days.slice(first, last + 1);
-    const end = days.length ? days[days.length - 1].date : hst.end;
-    const dow0 = days.length ? parseYmd(days[0].date).getDay() : 0;
     const P = pById();
-    const byDate = new Map(hst.days.map((d) => [d.date, d]));
-    const actual = (id, d) => { const x = byDate.get(d); if (!x || !x.has) return null; return id === '__total' ? x.orders : ((x.p || {})[id] || [0])[0]; };
-    const sc = scoreLogs(lg, actual, end, addDays);
-    const totals = new Map();
-    for (const d of days) for (const [id, v] of Object.entries(d.p || {})) totals.set(id, (totals.get(id) || 0) + v[0]);
-    const ids = [...totals.entries()].filter(([, u]) => u > 0).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([id]) => id);
-    const mk = (id, y) => { const s = sc.byId.get(id); const bias = s && s.act >= 20 ? s.bias : 1; return { id, f: forecast(y, dow0, H, { bias }), past: s || null, y }; };
-    const total = mk('__total', days.map((d) => d.orders || 0));
-    const items = ids.map((id) => ({ ...mk(id, days.map((d) => ((d.p || {})[id] || [0])[0])), meta: P.get(id) || { name: id } }));
-    fcCache = { total, items, days, start: days.length ? days[0].date : end, end, overall: sc.overall, logged: lg.some((x) => x.date === today()) };
+    const fs = forecastSet(hst.days, lg, addDays, { top: 40, h: H });
+    const { total, days, end } = fs;
+    const items = fs.items.map((x) => ({ ...x, meta: P.get(x.id) || { name: x.id } }));
+    fcCache = { total, items, days, start: fs.start, end, overall: fs.overall, logged: lg.some((x) => x.date === today()) };
     // Bugünün tahminini bir kez kaydet: ileride gerçekleşenle karşılaştırılıp sapma düzeltilir
     if (!fcCache.logged && days.length >= 14) {
       const start = addDays(end, 1);
@@ -312,7 +299,7 @@ export default async function reportsPage(ctx) {
       body: html`<div class="stack small" style="line-height:1.6">
         <p>Site Google tablosuna hiçbir şey yazmaz; dosyaları siz yüklersiniz. Dosyalar sitedeki <b>tüm satış geçmişini</b> (gün gün, ürün ve mağaza bazında) ve güncel <b>kapasite/stok</b> bilgisini içerir.</p>
         <div class="card"><div class="card-b"><b>1) Kurulum dosyası (bir kez)</b>
-          <div class="muted">Rapor (ürün seçimi + tarih aralığı), Ürünler, Kapasite, Mağazalar ve Veri sayfaları; formüller hazır.<br>Google Drive → Yeni → Dosya yükleme → dosyayı açın → Dosya → <b>Google E-Tablolar olarak kaydet</b>.</div>
+          <div class="muted">Rapor (ürün ve tarih seçimi, grafikler), Tahmin (ne zaman artar/azalır), Ürünler, Kapasite, Mağazalar sayfaları; formüller hazır.<br>Google Drive → Yeni → Dosya yükleme → dosyayı açın → Dosya → <b>Google E-Tablolar olarak kaydet</b>.</div>
           <button type="button" class="btn primary" data-dl="xlsx" style="margin-top:8px">${icon('download')}Kurulum dosyası (.xlsx)</button></div></div>
         <div class="card"><div class="card-b"><b>2) Her gün güncelleme</b>
           <div class="muted">E-tabloda alttan <b>Veri</b> sekmesini açın → Dosya → İçe aktar → Yükle → CSV'yi seçin → <b>Geçerli sayfayı değiştir</b> · Ayırıcı: Virgül · "Metni sayılara, tarihlere ve formüllere dönüştür" işaretli.<br>Dosya tüm geçmişi içerir ve eskisinin yerine geçer: yer sorunu olmaz, iki kez yüklenirse çift sayılmaz, rapor sayfaları kendiliğinden güncellenir.</div>
