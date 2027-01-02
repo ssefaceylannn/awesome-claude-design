@@ -11,7 +11,8 @@
 
 export const HEADER = ['Tür', 'Tarih', 'Ad', 'SKU', 'Marka', 'Kategori / Platform', 'Adet', 'Sipariş', 'Satışa hazır', 'Yapılabilir', 'Günlük satış', 'Yeter (gün)', 'Tükenme tarihi', 'Durum', 'Haftanın günü',
   'Son 30 gün', 'Günlük tahmin', 'Sonraki 7 gün', 'Sonraki 30 gün', 'Değişim %', 'Yön', 'Son 2 hafta %', 'Yoğun günde', 'En yüksek', 'Doğruluk %',
-  'En yoğun gün', 'O gün tahmini', 'En sakin gün', 'O gün tahmini (sakin)', 'Haftanın en yoğun günü', 'Haftanın en sakin günü', '1. hafta', '2. hafta', '3. hafta', '4. hafta', 'Yorum'];
+  'En yoğun gün', 'O gün tahmini', 'En sakin gün', 'O gün tahmini (sakin)', 'Haftanın en yoğun günü', 'Haftanın en sakin günü', '1. hafta', '2. hafta', '3. hafta', '4. hafta', 'Yorum',
+  '8 hafta önce', '7 hafta önce', '6 hafta önce', '5 hafta önce', '4 hafta önce', '3 hafta önce', '2 hafta önce', 'Son hafta'];
 export const G_ROW = 2, P_START = 3, P_N = 600, S_START = P_START + P_N, S_N = 200, D_START = S_START + S_N;
 export const T = { total: 'GENEL', product: 'ÜRÜN', storeList: 'MAĞAZA-LİSTE', day: 'GÜN', sale: 'SATIŞ', store: 'MAĞAZA', fcDay: 'TAHMİN-GÜN', empty: 'BOŞ' };
 export const TOTAL_NAME = 'TOPLAM SİPARİŞ';
@@ -29,9 +30,9 @@ const trd = (ymd) => `${ymd.slice(8, 10)}.${ymd.slice(5, 7)}`;
 // Metin hücreleri formül sanılmasın
 const txt = (v) => { const s = String(v ?? '').replace(/[\r\n\t]+/g, ' ').trim(); return /^[=+\-@<>]/.test(s) ? ' ' + s : s; };
 
-/** Tahmin sütunları (P..AJ, 21 sütun) — x: forecastSet öğesi, ds: describe() sonucu */
+/** Tahmin sütunları (P..AR, 29 sütun: P..AJ tahmin, AK..AR son 8 haftanın gerçekleşen toplamı) — x: forecastSet öğesi, ds: describe() sonucu */
 function fcCols(x, ds, unit) {
-  if (!x || !ds) return Array(21).fill('');
+  if (!x || !ds) return Array(29).fill('');
   const f = x.f;
   const pct = ds.change == null ? '' : Math.round(ds.change * 100);
   const words = ds.dir === 'up' ? `%${Math.abs(pct)} artış bekleniyor` : ds.dir === 'down' ? `%${Math.abs(pct)} düşüş bekleniyor` : 'yaklaşık aynı seviyede kalması bekleniyor';
@@ -40,7 +41,12 @@ function fcCols(x, ds, unit) {
     + `Haftalar: ${ds.weeks.map(trn).join(' → ')}. Son 60 günde yoğun günler ~${trn(f.p90)}, en yüksek ${trn(f.peak)} ${unit}.`;
   return [int(f.last30), int(f.daily), int(f.next7), int(f.next30), pct, ds.dir ? DIR[ds.dir] : '', f.change14 == null ? '' : Math.round(f.change14 * 100),
     int(f.p90), int(f.peak), f.accuracy == null ? '' : Math.round(f.accuracy * 100), ds.peak.date, int(ds.peak.v), ds.low.date, int(ds.low.v), ds.busyDow, ds.calmDow,
-    ...ds.weeks.map(int), note];
+    ...ds.weeks.map(int), note, ...pastWeeks(x.y)];
+}
+/** Son 8 haftanın (son veri gününe kadar 7'şer gün) gerçekleşen toplamları, eskiden yeniye */
+function pastWeeks(y) {
+  const n = y.length;
+  return [7, 6, 5, 4, 3, 2, 1, 0].map((k) => (n < 7 * (k + 1) ? '' : int(y.slice(n - 7 * (k + 1), n - 7 * k).reduce((a, b) => a + b, 0))));
 }
 
 /**

@@ -231,12 +231,12 @@ export async function downloadWorkbook(data) {
 
   // ================================================================ Tahmin
   const TH = wb.addWorksheet('Tahmin', { views: [{ state: 'frozen', ySplit: 4, xSplit: 1, showGridLines: false }], properties: { tabColor: { argb: C.purple } } });
-  TH.columns = [{ width: 34 }, { width: 16 }, { width: 14 }, { width: 14 }, { width: 13 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 18 }, { width: 22 }, { width: 14 }, { width: 12 }, { width: 80 }];
+  TH.columns = [{ width: 34 }, { width: 16 }, { width: 14 }, { width: 14 }, { width: 13 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 24 }, { width: 22 }, { width: 14 }, { width: 12 }, { width: 80 }];
   band(TH, 'A1:N1', 'SATIŞ TAHMİNİ  ·  sonraki 30 gün', C.dark); TH.getRow(1).height = 26;
   TH.mergeCells('A2:N2');
   put(TH, 'A2', '="Son veri günü: "&TEXT(Rapor!$Y$10,"dd.mm.yyyy")&"   ·   İlk satır toplam sipariş sayısı, diğer satırlar ürünlerin satılan adedidir (en çok satandan aza). Tahmin geçmiş satış hızına dayanır; kampanya, fiyat ve stok kesintisini bilemez."', { color: C.muted, wrap: true });
   TH.getRow(2).height = 34;
-  heads(TH, 4, ['Ürün', 'Gidişat', 'Son 30 gün (gerçekleşen)', 'Sonraki 30 gün (tahmin)', 'Beklenen değişim', '1. hafta', '2. hafta', '3. hafta', '4. hafta', 'Haftalık grafik', 'En yoğun gün (tahmin)', 'Yoğun günlerde (son 60 gün)', 'Tahmin doğruluğu', 'Kısaca']);
+  heads(TH, 4, ['Ürün', 'Gidişat', 'Son 30 gün (gerçekleşen)', 'Sonraki 30 gün (tahmin)', 'Beklenen değişim', '1. hafta', '2. hafta', '3. hafta', '4. hafta', 'Grafik: son 8 hafta → 4 hafta tahmin', 'En yoğun gün (tahmin)', 'Yoğun günlerde (son 60 gün)', 'Tahmin doğruluğu', 'Kısaca']);
   TH.getRow(4).height = 36;
   for (let i = 0; i <= nFc; i++) {
     const r = 5 + i, vr = i === 0 ? G_ROW : P_START + i - 1;
@@ -247,7 +247,10 @@ export async function downloadWorkbook(data) {
     put(TH, `D${r}`, '=' + v('S'), { fmt: NUM, bold: true });
     put(TH, `E${r}`, '=' + v('T', (x) => `${x}/100`), { fmt: PCT, align: 'center' });
     ['AF', 'AG', 'AH', 'AI'].forEach((c, j) => put(TH, `${String.fromCharCode(70 + j)}${r}`, '=' + v(c), { fmt: NUM }));
-    put(TH, `J${r}`, `=IFERROR(IF($A${r}="","",SPARKLINE(F${r}:I${r},{"charttype","column";"color","#6d28d9";"ymin",0})),"")`);
+    // Grafik: son 8 haftanın gerçekleşeni (P..W) + 4 haftalık tahmin (X..AA), gizli yardımcı sütunlar
+    ['AK', 'AL', 'AM', 'AN', 'AO', 'AP', 'AQ', 'AR'].forEach((c, j) => put(TH, `${String.fromCharCode(80 + j)}${r}`, `=IF(${V}${c}${vr}="","",${V}${c}${vr})`));
+    [['X', 'F'], ['Y', 'G'], ['Z', 'H'], ['AA', 'I']].forEach(([to, from]) => put(TH, `${to}${r}`, `=${from}${r}`));
+    put(TH, `J${r}`, `=IFERROR(IF($A${r}="","",SPARKLINE(P${r}:AA${r},{"charttype","line";"color","#6d28d9";"linewidth",2})),"")`);
     put(TH, `K${r}`, `=IF(OR($A${r}="",${V}Z${vr}=""),"",TEXT(${V}Z${vr},"dd.mm.yyyy")&"  ~"&TEXT(${V}AA${vr},"#,##0"))`);
     put(TH, `L${r}`, '=' + v('W'), { fmt: NUM });
     put(TH, `M${r}`, '=' + v('Y', (x) => `${x}/100`), { fmt: '0%' });
@@ -258,6 +261,7 @@ export async function downloadWorkbook(data) {
   TH.addConditionalFormatting(ARROWS(`B5:B${5 + nFc}`));
   TH.addConditionalFormatting(UP_DOWN(`E5:E${5 + nFc}`));
   finish(TH, 5 + nFc, 14, ['A3:N3', `J5:J${5 + nFc}`]);
+  for (let c = 16; c <= 27; c++) TH.getColumn(c).hidden = true;
 
   // ================================================================ Ürünler
   const U = wb.addWorksheet('Ürünler', { views: [{ state: 'frozen', ySplit: 2, xSplit: 1 }] });
