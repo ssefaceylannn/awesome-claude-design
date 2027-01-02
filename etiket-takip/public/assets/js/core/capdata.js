@@ -1,10 +1,11 @@
-// Kapasite hesabının girdileri (Reçete & Kapasite sayfası ve E-Tablolar dosyası ortak kullanır). Yalnızca okur.
+// Kapasite hesabının girdileri (Malzeme & Kapasite sayfası ve E-Tablolar dosyası ortak kullanır). Yalnızca okur.
 import { addDays, today, collator } from './ui.js';
 import { api, state, fetchAllSales } from './api.js';
 import { parseTab, linkSheets, sheetStock, currentQty } from '../shared/inventory.js';
 import { parseCsv } from '../shared/csv.js';
 import { parseStockRows, matchStock } from '../shared/stock.js';
 import { computeCapacity } from '../shared/capacity.js';
+import { autoMatch } from '../shared/automatch.js';
 
 async function loadDepo(force, D) {
   try {
@@ -64,7 +65,7 @@ async function loadSales(D) {
   }
 }
 
-/** Reçeteler + depo malzeme stoku + satışa hazır stok + tüm satış geçmişi */
+/** Malzeme eşleştirmeleri + depo malzeme stoku + satışa hazır stok + tüm satış geçmişi */
 export async function loadCapacityInputs(force = false) {
   const D = { recipes: {}, parts: new Map(), partList: [], finished: null, finishedAt: '', depoAt: '', depoWarn: '', stockWarn: '', sales: new Map(), salesDays: 1, salesFrom: '', salesTo: '', dailyOrders: 0, allDays: [], usedDays: [], salesProducts: [], salesError: '', recipeError: '' };
   const r = await api.get('recipes').catch((e) => { D.recipeError = e.message; return { recipes: {} }; });
@@ -73,8 +74,19 @@ export async function loadCapacityInputs(force = false) {
   return D;
 }
 
-/** Aktif ürünler (ya da reçetesi olanlar) için kapasite hesabı */
+/**
+ * Eşleştirmesi kaydedilmemiş aktif ürünler için otomatik öneri (ürün adı ↔ depo malzeme adı).
+ * Kaydedilmez; kapasite hesabında "otomatik" işaretiyle kullanılır, kullanıcı kontrol edip onaylar.
+ */
+export function autoRecipes(D) {
+  if (!D.partList.length) return {};
+  const todo = state.config.products.filter((p) => p.active !== false && !D.recipes[p.id]);
+  return Object.fromEntries(autoMatch(todo, D.partList));
+}
+
+/** Aktif ürünler (ya da eşleştirmesi olanlar) için kapasite hesabı; kayıtlı eşleştirme otomatik öneriden önce gelir */
 export function capacityOf(D) {
+  const recipes = { ...autoRecipes(D), ...D.recipes };
   const products = state.config.products.filter((p) => p.active !== false || D.recipes[p.id]);
-  return computeCapacity({ products, recipes: D.recipes, parts: D.parts, finished: D.finished || new Map(), sales: D.sales, days: D.salesDays });
+  return computeCapacity({ products, recipes, parts: D.parts, finished: D.finished || new Map(), sales: D.sales, days: D.salesDays });
 }

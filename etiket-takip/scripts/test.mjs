@@ -834,4 +834,33 @@ await test('E-Tablolar tahmin sütunları ve sonraki 30 gün satırları', async
   assert.equal(few.rows.filter((r) => r[0] === T.fcDay).length, 0);
 });
 
+await test('otomatik malzeme eşleştirme: ad birebir, marka/boyut/ambalaj kelimeleri yok sayılır', async () => {
+  const { autoMatch } = await import('../public/assets/js/shared/automatch.js');
+  const parts = [
+    { key: 'a1', name: 'ÖRNEKMARKA NANE MİX ETİKET', brand: 'ÖRNEKMARKA', category: 'ETİKET', unit: 'ADET', qty: 100 },
+    { key: 'a2', name: 'ÖRNEKMARKA NANE MİX TERS ETİKET', brand: 'ÖRNEKMARKA', category: 'ETİKET', unit: 'ADET', qty: 50 },
+    { key: 'a3', name: 'ÖRNEKMARKA NANE SHOT ETİKET', brand: 'ÖRNEKMARKA', category: 'ETİKET', unit: 'ADET', qty: 50 },
+    { key: 'a4', name: 'ÖRNEKMARKA NANE MİX ŞEKERSİZ ETİKET', brand: 'ÖRNEKMARKA', category: 'ETİKET', unit: 'ADET', qty: 50 },
+    { key: 'b1', name: 'ÖRNEKMARKA NANE 10\'LU SHOT KUTU', brand: 'ÖRNEKMARKA', category: 'KUTU', unit: 'ADET', qty: 10 },
+    { key: 'c1', name: 'ÖRNEKMARKA ÇAY KUTU', brand: 'ÖRNEKMARKA', category: 'KUTU', unit: 'ADET', qty: 10 },
+    { key: 'c2', name: 'ÖRNEKMARKA ÇAY ESKİ KUTU', brand: 'ÖRNEKMARKA', category: 'KUTU', unit: 'ADET', qty: 99 },
+    { key: 'd1', name: '250 ml ŞEFFAF ŞİŞE', brand: 'ÖRNEKMARKA', category: 'ŞİŞE', unit: 'ADET', qty: 999 },
+    { key: 'e1', name: 'NANE ÖZÜ', brand: 'MARKASIZ', category: 'HAMMADDE', unit: 'KG', qty: 5 },
+    { key: 'f1', name: 'DİĞERMARKA LİMON ETİKET', brand: 'DİĞERMARKA', category: 'ETİKET', unit: 'ADET', qty: 5 },
+    { key: 'f2', name: 'ÖRNEKMARKA LİMON ETİKET', brand: 'ÖRNEKMARKA', category: 'ETİKET', unit: 'ADET', qty: 5 },
+    { key: 'g1', name: 'ÖRNEKMARKA KREM ( HAZIR ÜRÜN )', brand: 'ÖRNEKMARKA', category: 'ÜRÜN', unit: 'ADET', qty: 7 },
+  ];
+  const one = (p) => autoMatch([p], parts).get(p.id);
+  assert.deepEqual(one({ id: 'x', name: 'Nane Mix 250 ml', brand: 'Örnekmarka' }).parts.map((x) => [x.key, x.qty]), [['a1', 1], ['a2', 1]]);
+  assert.deepEqual(one({ id: 'x', name: 'Nane Shot', brand: 'Örnekmarka', sku: 'SHT-10AD' }).parts.map((x) => [x.key, x.qty]), [['a3', 10], ['b1', 1]]);
+  assert.deepEqual(one({ id: 'x', name: 'Örnekmarka Çay', brand: '' }).parts.map((x) => x.key), ['c2']); // aynı tür: stoğu çok olan
+  assert.equal(one({ id: 'x', name: 'Şeffaf Su', brand: 'Örnekmarka' }), undefined);
+  assert.equal(one({ id: 'x', name: 'Limon', brand: '' }), undefined); // iki farklı marka: belirsiz
+  assert.deepEqual(one({ id: 'x', name: 'Limon', brand: 'Örnekmarka' }).parts.map((x) => x.key), ['f2']);
+  const k = one({ id: 'x', name: 'Krem', brand: 'Örnekmarka' });
+  assert.equal(k.mode, 'ready'); assert.equal(k.ready.key, 'g1'); assert.ok(k.auto);
+  // aynı adlı iki ürün: önerilmez
+  assert.equal(autoMatch([{ id: 'p', name: 'Nane Mix' }, { id: 'q', name: 'Nane Mix 500 ml' }], parts).size, 0);
+});
+
 console.log(`\n${passed} test geçti`);

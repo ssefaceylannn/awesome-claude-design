@@ -20,7 +20,7 @@ export const DATE_COLS = [1, 12, 25, 27]; // Tarih, Tükenme tarihi, En yoğun g
 export const DIR = { up: '↑ Yükseliyor', down: '↓ Düşüyor', flat: '→ Yatay' };
 /** 0 tabanlı sütun numarası → harf (A, B, … Z, AA, AB …) */
 export const col = (i) => (i < 26 ? String.fromCharCode(65 + i) : 'A' + String.fromCharCode(65 + i - 26));
-const MODE = { made: 'Fabrikada hazırlanıyor', ready: 'Hazır alınıyor', skip: 'Takip edilmiyor', none: 'Reçete yok' };
+const MODE = { made: 'Fabrikada hazırlanıyor', ready: 'Hazır alınıyor', skip: 'Takip edilmiyor', none: 'Malzeme girilmemiş' };
 
 const addDays = (ymd, n) => { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dow = (ymd) => ((new Date(ymd + 'T00:00:00Z').getUTCDay() + 6) % 7) + 1; // 1 = Pazartesi … 7 = Pazar
@@ -86,7 +86,7 @@ export function buildSheetRows({ products, days, capRows = [], fc = null, descri
       r && r.finished != null ? int(r.finished) : '', has ? int(r.makeable + (r.readyStock || 0)) : '',
       r ? int(r.daily) : '', has && Number.isFinite(r.daysLeft) ? Math.floor(r.daysLeft) : '',
       has && Number.isFinite(r.daysLeft) && r.daysLeft <= 3650 ? addDays(today, Math.floor(r.daysLeft)) : '',
-      r ? MODE[r.mode] || '' : (p.active === false ? 'Pasif ürün' : MODE.none), '', ...fcCols(x, desc(x), 'adet')]);
+      r ? (MODE[r.mode] || '') + (r.rec && r.rec.auto ? ' (otomatik, kontrol edilmedi)' : '') : (p.active === false ? 'Pasif ürün' : MODE.none), '', ...fcCols(x, desc(x), 'adet')]);
   }
   while (rows.length < S_START - 1) rows.push([T.empty]); // satır k = rows[k-1]
 

@@ -855,7 +855,7 @@ html.camx-open, html.camx-open body { overflow: hidden; }
   .row:has(> .date-in) > .date-in { flex: 1 1 0; min-width: 0; width: auto; }
 }
 
-/* Reçete & Kapasite / Raporlar */
+/* Malzeme & Kapasite / Raporlar */
 .rp-chart svg { width: 100%; height: auto; display: block; }
 .rp-chart .ln { fill: none; stroke: var(--brand); stroke-width: 2; }
 .rp-chart .ln.fc { stroke: var(--violet); stroke-dasharray: 5 4; }

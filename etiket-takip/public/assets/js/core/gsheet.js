@@ -225,7 +225,7 @@ export async function downloadWorkbook(data) {
   [['Hazırlama şekli', 'N'], ['Satışa hazır stok (adet)', 'I', NUM], ['Malzemelerle yapılabilecek (adet)', 'J', NUM], ['Toplam (hazır + yapılabilir)', 'G', NUM, true], ['Günde ortalama satış (tüm geçmiş)', 'K', NUM], ['Stok kaç gün yeter?', 'L', NUM, true], ['Tahmini tükenme tarihi', 'M', DATE], ['Kaç sipariş karşılar?', 'H', NUM]]
     .forEach(([l, c, fmt, bold], i) => { const r = 36 + i; put(R, `A${r}`, l); R.mergeCells(`B${r}:D${r}`); put(R, `B${r}`, '=' + pick(c), { fmt, bold: !!bold, align: 'left' }); });
   R.mergeCells('A44:D44');
-  put(R, 'A44', '=IF($B$5="Tümü","Tümü seçiliyken bu bölüm boş kalır; tüm ürünler için Kapasite sayfasına bakın.","Malzeme ayrıntısı sitede: Reçete & Kapasite.")', { color: C.muted });
+  put(R, 'A44', '=IF($B$5="Tümü","Tümü seçiliyken bu bölüm boş kalır; tüm ürünler için Kapasite sayfasına bakın.","Malzeme ayrıntısı sitede: Malzeme & Kapasite.")', { color: C.muted });
 
   // --- Haftanın günleri (E39:G47)
   band(R, 'E39:G39', '=IF($B$5="Tümü","HAFTANIN GÜNLERİ  ·  o gün ortalama kaç sipariş geliyor?","HAFTANIN GÜNLERİ  ·  o gün ortalama kaç adet satılıyor?")');

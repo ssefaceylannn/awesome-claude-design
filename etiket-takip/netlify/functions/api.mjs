@@ -774,7 +774,7 @@ async function getSalesDaily(url) {
   return json({ days, products: config.products.map((x) => ({ id: x.id, name: x.name, sku: x.sku || '', brand: x.brand || '', category: x.category || '', active: x.active !== false })) });
 }
 
-// ------------------------------------------------------------------ reçeteler (Kapasite): ürünü hazırlamak için gereken depo malzemeleri
+// ------------------------------------------------------------------ malzeme eşleştirmeleri (Kapasite; iç adı "recipes"): ürünü hazırlamak için gereken depo malzemeleri
 // recipes → { ürünId: { mode: 'made'|'ready'|'skip', parts: [{ key, name, qty }], ready: { key, name } | null, at, by } }
 function cleanRecipe(b) {
   const mode = ['made', 'ready', 'skip'].includes(b.mode) ? b.mode : 'made';
@@ -1158,7 +1158,7 @@ export default async (req) => {
       if (!prod) throw new HttpError(404, 'Ürün bulunamadı');
       const rec = m === 'PUT' ? { ...cleanRecipe(await body(req)), at: nowIso(), by: user.u } : null;
       const all = await update('recipes', (cur) => { const c = cur || {}; if (rec) c[pid] = rec; else delete c[pid]; return c; }, {});
-      await audit(user, 'reçete', `${prod.name}: ${rec ? (rec.mode === 'ready' ? 'hazır geliyor' : rec.mode === 'skip' ? 'takip edilmiyor' : rec.parts.map((x) => `${x.qty}× ${x.name || x.key}`).join(', ')) : 'silindi'}`);
+      await audit(user, 'malzeme eşleştirme', `${prod.name}: ${rec ? (rec.mode === 'ready' ? 'hazır geliyor' : rec.mode === 'skip' ? 'takip edilmiyor' : rec.parts.map((x) => `${x.qty}× ${x.name || x.key}`).join(', ')) : 'silindi'}`);
       return json({ recipes: all });
     }
     // Stok kontrolü: tablonun KALAN sayfasını CSV olarak okur (yalnızca okuma; tabloya hiçbir şey yazılmaz)

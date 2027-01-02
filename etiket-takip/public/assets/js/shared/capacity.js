@@ -1,9 +1,9 @@
-// Kapasite hesabı (yalnızca bilgi): ürün reçeteleri + depo malzeme stokları + satış hızı →
+// Kapasite hesabı (yalnızca bilgi): ürünlere eşleştirilen malzemeler + depo malzeme stokları + satış hızı →
 // yapılabilecek adet, anlık stok, toplam, kaç gün / kaç sipariş yeter. Hiçbir yere yazmaz, stok düşmez.
 //
-// Ortak malzeme: bir malzeme birden çok ürünün reçetesindeyse stok, ürünlerin günlük tüketimine
-// (günlük satış × reçete adedi) oranla paylaştırılır. Böylece çok satan ürün malzemenin büyük kısmını alır
-// ve hepsi yaklaşık aynı anda tükenir. Hiç satışı yoksa reçete adedine göre eşit paylaştırılır.
+// Ortak malzeme: bir malzeme birden çok ürüne eşleştirildiyse stok, ürünlerin günlük tüketimine
+// (günlük satış × ürün başına adet) oranla paylaştırılır. Böylece çok satan ürün malzemenin büyük kısmını alır
+// ve hepsi yaklaşık aynı anda tükenir. Hiç satışı yoksa ürün başına adede göre eşit paylaştırılır.
 
 const pos = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 
