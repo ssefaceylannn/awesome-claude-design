@@ -784,4 +784,29 @@ await test('Tahmin: geriye dönük test ile yöntem seçimi, haftanın günü et
   assert.ok(Math.abs(forecast(y, 0, 7, { bias: 0.83 }).fc[1] - 83) < 2);
 });
 
+await test('E-Tablolar veri düzeni: sabit bloklar, yalnızca tam sayı ve ISO tarih, formül sanılacak metin yok', async () => {
+  const { buildSheetRows, toCsv, P_START, S_START, D_START, T } = await import('../public/assets/js/shared/gsheet.js');
+  const products = [{ id: 'a', name: 'Örnek Mix', sku: 'S1', brand: 'Marka', category: 'İçecek' }, { id: 'b', name: '=KÖTÜ', sku: 'S2' }, { id: 'c', name: 'Pasif', active: false }];
+  const days = [
+    { date: '2026-12-07', orders: 10, units: 25, p: { a: [20, 9], b: [5, 3] }, st: { x: [10, 25, 'Örnek Mağaza', 'trendyol'] } },
+    { date: '2026-12-08', orders: 0, units: 0, p: {}, st: {} },
+  ];
+  const capRows = [{ id: 'a', mode: 'made', total: 1000.4, ordersLeft: 333.9, finished: 100, makeable: 900, readyStock: 0, daily: 30.6, daysLeft: 32.7 }];
+  const { rows, warn } = buildSheetRows({ products, days, capRows, today: '2026-12-09' });
+  assert.deepEqual(warn, []);
+  assert.equal(rows[P_START - 1][0], T.product);
+  assert.deepEqual(rows[P_START - 1].slice(0, 14), ['ÜRÜN', '2026-12-09', 'Örnek Mix', 'S1', 'Marka', 'İçecek', 1000, 333, 100, 900, 31, 32, '2027-01-10', 'Fabrikada hazırlanıyor']);
+  assert.equal(rows[P_START][2], ' =KÖTÜ'); // formül sanılmasın
+  assert.equal(rows.filter((r) => r[0] === T.product).length, 2); // pasif ve satışsız ürün yok
+  assert.equal(rows[S_START - 2][0], T.empty);
+  assert.deepEqual(rows[S_START - 1].slice(0, 6), ['MAĞAZA-LİSTE', '', 'Örnek Mağaza', '', '', 'trendyol']);
+  assert.deepEqual(rows[D_START - 1], ['GÜN', '2026-12-07', '', '', '', '', 25, 10, '', '', '', '', '', '', 1]); // Pazartesi = 1
+  assert.equal(rows[D_START][0], T.day);
+  assert.deepEqual(rows.filter((r) => r[0] === T.sale).map((r) => [r[2], r[6], r[7]]), [['Örnek Mix', 20, 9], [' =KÖTÜ', 5, 3]]);
+  assert.equal(rows.filter((r) => r[0] === T.store).length, 1);
+  const csv = toCsv(rows);
+  assert.ok(!/\d\.\d/.test(csv.replace(/\d{4}-\d{2}-\d{2}/g, '')), 'ondalık sayı olmamalı');
+  assert.ok(csv.startsWith('Tür,Tarih,Ad'));
+});
+
 console.log(`\n${passed} test geçti`);

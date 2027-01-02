@@ -1,7 +1,8 @@
 // Raporlar: satış özeti, ürün / marka / kategori / mağaza / platform kırılımları, haftanın günü, tahmin ve
 // tahmin. Veriler siteye yüklenen etiketlerden gelir (müşteri bilgisi kullanılmaz). Yalnızca okur.
-import { html, mount, icon, n, toast, busy, emptyState, trDate, addDays, today, collator, raw, DOW, pLabel, parseYmd } from '../core/ui.js';
+import { html, mount, icon, n, toast, busy, emptyState, trDate, addDays, today, collator, raw, DOW, pLabel, parseYmd, modal } from '../core/ui.js';
 import { api, fetchSalesDaily, fetchAllSales } from '../core/api.js';
+import { sheetData, downloadCsv, downloadWorkbook } from '../core/gsheet.js';
 import { barChart } from '../core/widgets.js';
 import { forecast, scoreLogs, METHODS } from '../shared/forecast.js';
 import { fold } from '../shared/text.js';
@@ -31,7 +32,7 @@ export default async function reportsPage(ctx) {
   let view = 'summary', q = '';
   let cur = null, prev = null, products = [], hist = null, fcCache = null, logs = null, prod = '';
 
-  mount(ctx.actions, html`<button class="btn" id="rRefresh">${icon('refresh')}Yenile</button>`);
+  mount(ctx.actions, html`<button class="btn" id="rSheet">${icon('sheet')}Google E-Tablolar</button><button class="btn" id="rRefresh">${icon('refresh')}Yenile</button>`);
   mount(ctx.el, html`<div class="stack">
     <div class="card"><div class="card-b row wrap" style="gap:10px">
       <div class="seg" id="rPreset">${PRESETS.map(([k, l]) => html`<button type="button" data-p="${k}" class="${preset === k ? 'on' : ''}">${l}</button>`)}</div>
@@ -54,6 +55,7 @@ export default async function reportsPage(ctx) {
     preset = ''; load();
   });
   $('#rTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (!b) return; view = b.dataset.v; $('#rTabs').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
+  ctx.actions.querySelector('#rSheet').addEventListener('click', sheetDialog);
   ctx.actions.querySelector('#rRefresh').addEventListener('click', async (e) => { const btn = e.currentTarget; busy(btn, true, 'Okunuyor…'); hist = null; fcCache = null; logs = null; await load(); busy(btn, false); });
 
   // ------------------------------------------------------------ veri
@@ -300,6 +302,33 @@ export default async function reportsPage(ctx) {
           <td data-l="Eğilim">${trendTxt(x.f)}</td><td class="num" data-l="Yoğun gün" title="Son 60 günün en yoğun %10'luk günlerindeki satış (en yüksek ${n(x.f.peak)})">${n(x.f.p90)}</td><td data-l="Doğruluk">${accTxt(x.f)}</td></tr>`)}
       </tbody></table></div>
       <div class="card-b xs muted">Tahminler yalnızca geçmiş satış hızına dayanır; kampanya, stok bitmesi, fiyat değişikliği ve özel günler gibi etkileri bilemez. Bu yüzden karar verirken bir aralık olarak düşünün.</div>`);
+  }
+
+  // ------------------------------------------------------------ Google E-Tablolar dosyaları
+  function sheetDialog() {
+    modal({
+      title: 'Google E-Tablolar için dosyalar',
+      size: 'lg',
+      body: html`<div class="stack small" style="line-height:1.6">
+        <p>Site Google tablosuna hiçbir şey yazmaz; dosyaları siz yüklersiniz. Dosyalar sitedeki <b>tüm satış geçmişini</b> (gün gün, ürün ve mağaza bazında) ve güncel <b>kapasite/stok</b> bilgisini içerir.</p>
+        <div class="card"><div class="card-b"><b>1) Kurulum dosyası (bir kez)</b>
+          <div class="muted">Rapor (ürün seçimi + tarih aralığı), Ürünler, Kapasite, Mağazalar ve Veri sayfaları; formüller hazır.<br>Google Drive → Yeni → Dosya yükleme → dosyayı açın → Dosya → <b>Google E-Tablolar olarak kaydet</b>.</div>
+          <button type="button" class="btn primary" data-dl="xlsx" style="margin-top:8px">${icon('download')}Kurulum dosyası (.xlsx)</button></div></div>
+        <div class="card"><div class="card-b"><b>2) Her gün güncelleme</b>
+          <div class="muted">E-tabloda alttan <b>Veri</b> sekmesini açın → Dosya → İçe aktar → Yükle → CSV'yi seçin → <b>Geçerli sayfayı değiştir</b> · Ayırıcı: Virgül · "Metni sayılara, tarihlere ve formüllere dönüştür" işaretli.<br>Dosya tüm geçmişi içerir ve eskisinin yerine geçer: yer sorunu olmaz, iki kez yüklenirse çift sayılmaz, rapor sayfaları kendiliğinden güncellenir.</div>
+          <button type="button" class="btn" data-dl="csv" style="margin-top:8px">${icon('download')}Günlük güncelleme (.csv)</button></div></div>
+        <div id="gsMsg"></div></div>`,
+      onOpen: (d) => d.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-dl]'); if (!b) return;
+        busy(b, true, 'Hazırlanıyor…');
+        try {
+          const data = await sheetData();
+          if (b.dataset.dl === 'csv') await downloadCsv(data); else await downloadWorkbook(data);
+          mount(d.querySelector('#gsMsg'), html`<div class="callout ${data.warn.length ? 'warn' : 'info'}">${icon(data.warn.length ? 'alert' : 'check')}<div class="c"><b>Dosya indirildi</b>${n(data.days)} günlük satış (${trDate(data.from)} – ${trDate(data.to)}) · ${n(data.rows.length - 1)} satır.${data.warn.map((w) => html`<div>${w}</div>`)}</div></div>`);
+        } catch (err) { mount(d.querySelector('#gsMsg'), html`<div class="callout err">${icon('alert')}<div class="c"><b>Dosya hazırlanamadı</b>${err.message}</div></div>`); }
+        busy(b, false);
+      }),
+    });
   }
 
   await load();

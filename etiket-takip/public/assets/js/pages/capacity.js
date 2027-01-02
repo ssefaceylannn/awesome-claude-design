@@ -2,11 +2,8 @@
 // burada tanımlanır. Depo Stok Takip tablosundaki anlık malzeme stoku + Sipariş Stok tablosundaki hazır ürün stoku +
 // sitedeki satış hızıyla "kaç tane yapabiliriz, kaç gün / kaç sipariş yeter" hesaplanır. Hiçbir tabloya yazılmaz.
 import { html, mount, icon, n, toast, busy, emptyState, trDate, trDateTime, addDays, today, modal, confirmDialog, collator } from '../core/ui.js';
-import { api, state, levelOf, fetchAllSales } from '../core/api.js';
-import { parseTab, linkSheets, sheetStock, currentQty } from '../shared/inventory.js';
-import { parseCsv } from '../shared/csv.js';
-import { parseStockRows, matchStock } from '../shared/stock.js';
-import { computeCapacity } from '../shared/capacity.js';
+import { api, state, levelOf } from '../core/api.js';
+import { loadCapacityInputs, capacityOf } from '../core/capdata.js';
 import { fold } from '../shared/text.js';
 
 const PREF = 'et-capacity';
@@ -46,74 +43,18 @@ export default async function capacityPage(ctx) {
   ctx.actions.querySelector('#cRefresh').addEventListener('click', async (e) => { const btn = e.currentTarget; busy(btn, true, 'Okunuyor…'); await loadAll(true); busy(btn, false); });
 
   // ------------------------------------------------------------ veri
-  async function loadDepo(force) {
-    depoWarn = '';
-    try {
-      let want = [];
-      try { const c = await api.get('inv/depo/config'); want = (c.tabs || []).map((t) => t.name).filter(Boolean); } catch { /* ayar okunamazsa görünür sayfalar */ }
-      const r = await api.get(`inv/depo/sheets${force ? '?force=1' : ''}`);
-      depoAt = r.at || '';
-      if (r.stale) depoWarn = 'Google şu an yanıt vermedi; son okunan depo verisi kullanılıyor.';
-      const tabs = [];
-      for (const ws of r.sheets || []) {
-        if (want.length ? !want.includes(ws.name) : ws.hidden) continue;
-        tabs.push({ t: { name: ws.name }, p: parseTab(ws.name, ws.rows) });
-      }
-      linkSheets(tabs);
-      const use = tabs.filter((x) => !x.dupOf);
-      const list = sheetStock(use, use.flatMap((x) => x.p.moves));
-      parts = new Map(list.map((x) => [x.key, { qty: currentQty(x), name: x.name, unit: x.unit, sku: x.sku, brand: x.brand, category: x.category }]));
-      partList = list.filter((x) => x.name).map((x) => ({ key: x.key, name: x.name, sku: x.sku || '', brand: x.brand || '', category: x.category || '', qty: currentQty(x), unit: x.unit || '' })).sort((a, b) => collator.compare(a.name, b.name));
-    } catch (e) {
-      parts = new Map(); partList = [];
-      depoWarn = 'Depo Stok Takip tablosu okunamadı: ' + e.message;
-    }
-  }
-  async function loadFinished() {
-    stockWarn = ''; finished = null;
-    try {
-      const r = await api.get('stock');
-      if (!r.configured) { stockWarn = 'Sipariş Stok Kontrol tablosu bağlı değil; satışa hazır stok 0 sayılır.'; return; }
-      const m = matchStock(state.config.products, parseStockRows(parseCsv(r.csv)));
-      finished = new Map([...m.entries()].map(([id, x]) => [id, x.qty || 0]));
-      finishedAt = r.fetchedAt || '';
-    } catch (e) { stockWarn = 'Sipariş stok tablosu okunamadı: ' + e.message; }
-  }
-  async function loadSales() {
-    // Bugün henüz bitmediği için dahil edilmez
-    salesTo = addDays(today(), -1);
-    salesFrom = salesTo;
-    try {
-      const { days } = await fetchAllSales();
-      // Baştaki ve sondaki etiket yüklenmemiş günler sayılmaz (henüz yüklenmemiş gün satışı düşük göstermesin)
-      const first = days.findIndex((d) => d.has);
-      let last = days.length - 1;
-      while (last >= 0 && !days[last].has) last--;
-      const used = first < 0 ? [] : days.slice(first, last + 1);
-      salesDays = Math.max(1, used.length);
-      sales = new Map();
-      let orders = 0;
-      for (const d of used) {
-        orders += d.orders || 0;
-        for (const [id, v] of Object.entries(d.p || {})) { const s = sales.get(id) || { units: 0, orders: 0 }; s.units += v[0]; s.orders += v[1]; sales.set(id, s); }
-      }
-      dailyOrders = orders / salesDays;
-      if (used.length) { salesFrom = used[0].date; salesTo = used[used.length - 1].date; }
-    } catch (e) {
-      sales = new Map(); salesDays = 1;
-      toast('Satış verisi okunamadı: ' + e.message, 'err');
-    }
-  }
+  let D = null;
   async function loadAll(force) {
-    const r = await api.get('recipes').catch((e) => { toast(e.message, 'err'); return { recipes: {} }; });
-    recipes = r.recipes || {};
-    await Promise.all([loadDepo(force), loadFinished(), loadSales()]);
+    D = await loadCapacityInputs(force);
     if (!ctx.isCurrent()) return;
+    if (D.recipeError) toast(D.recipeError, 'err');
+    if (D.salesError) toast(D.salesError, 'err');
+    ({ recipes, parts, partList, finished, finishedAt, depoAt, depoWarn, stockWarn, sales, salesDays, salesFrom, salesTo, dailyOrders } = D);
     compute();
   }
   function compute() {
-    const products = state.config.products.filter((p) => p.active !== false || recipes[p.id]);
-    result = computeCapacity({ products, recipes, parts, finished: finished || new Map(), sales, days: salesDays });
+    D.recipes = recipes;
+    result = capacityOf(D);
     drawHead(); draw();
   }
 
