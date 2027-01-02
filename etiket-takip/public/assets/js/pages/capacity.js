@@ -2,7 +2,7 @@
 // burada tanımlanır. Depo Stok Takip tablosundaki anlık malzeme stoku + Sipariş Stok tablosundaki hazır ürün stoku +
 // sitedeki satış hızıyla "kaç tane yapabiliriz, kaç gün / kaç sipariş yeter" hesaplanır. Hiçbir tabloya yazılmaz.
 import { html, mount, icon, n, toast, busy, emptyState, trDate, trDateTime, addDays, today, modal, confirmDialog, collator } from '../core/ui.js';
-import { api, state, levelOf, fetchSalesDaily } from '../core/api.js';
+import { api, state, levelOf, fetchAllSales } from '../core/api.js';
 import { parseTab, linkSheets, sheetStock, currentQty } from '../shared/inventory.js';
 import { parseCsv } from '../shared/csv.js';
 import { parseStockRows, matchStock } from '../shared/stock.js';
@@ -12,14 +12,12 @@ import { fold } from '../shared/text.js';
 const PREF = 'et-capacity';
 const loadPref = () => { try { return JSON.parse(localStorage.getItem(PREF) || '{}'); } catch { return {}; } };
 const savePref = (p) => { try { localStorage.setItem(PREF, JSON.stringify({ ...loadPref(), ...p })); } catch { /* yok */ } };
-const PERIODS = [[7, '7 gün'], [14, '14 gün'], [30, '30 gün'], [60, '60 gün'], [90, '90 gün']];
-const MODES = { made: 'Sitede hazırlanıyor', ready: 'Hazır geliyor', skip: 'Takip etme', none: 'Reçete yok' };
+const MODES = { made: 'Fabrikada hazırlanıyor', ready: 'Hazır alınıyor', skip: 'Takip edilmiyor', none: 'Reçete yok' };
 const CRIT = 14, WARN = 30;
 const num1 = (v) => (v >= 10 || v === 0 ? n(v) : v.toLocaleString('tr-TR', { maximumFractionDigits: 1 }));
 
 export default async function capacityPage(ctx) {
   const pref = loadPref();
-  let period = PERIODS.some(([d]) => d === pref.period) ? pref.period : 30;
   let filter = pref.filter || 'recipe';
   let view = 'products';
   let q = '';
@@ -35,7 +33,6 @@ export default async function capacityPage(ctx) {
     <div class="card iv-filters"><div class="card-b row wrap" style="gap:10px">
       <input class="input" id="cQ" placeholder="Ürün ara…" style="flex:1 1 200px;min-width:0">
       <div class="seg" id="cFilter">${[['recipe', 'Reçetesi olanlar'], ['all', 'Tümü'], ['none', 'Reçete bekleyenler']].map(([k, l]) => html`<button type="button" data-f="${k}" class="${filter === k ? 'on' : ''}">${l}</button>`)}</div>
-      <div class="row" style="gap:6px"><span class="small muted nowrap">Satış hızı:</span><div class="seg" id="cPeriod">${PERIODS.map(([d, l]) => html`<button type="button" data-d="${d}" class="${period === d ? 'on' : ''}">${l}</button>`)}</div></div>
     </div></div>
     <div id="cKpis"></div>
     <div class="card"><div class="tabs" id="cTabs"><button data-v="products" class="on">${icon('box')} Ürünler</button><button data-v="parts">${icon('archive')} Malzemeler</button><button data-v="help">${icon('info')} Nasıl hesaplanır?</button></div><div id="cBody">${html`<div class="loading"><div class="spin"></div><span>Okunuyor…</span></div>`}</div></div>
@@ -45,7 +42,6 @@ export default async function capacityPage(ctx) {
 
   $('#cQ').addEventListener('input', (e) => { q = e.target.value; draw(); });
   $('#cFilter').addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (!b) return; filter = b.dataset.f; savePref({ filter }); $('#cFilter').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
-  $('#cPeriod').addEventListener('click', async (e) => { const b = e.target.closest('[data-d]'); if (!b) return; period = +b.dataset.d; savePref({ period }); $('#cPeriod').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); await loadSales(); compute(); });
   $('#cTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (!b) return; view = b.dataset.v; $('#cTabs').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b)); draw(); });
   ctx.actions.querySelector('#cRefresh').addEventListener('click', async (e) => { const btn = e.currentTarget; busy(btn, true, 'Okunuyor…'); await loadAll(true); busy(btn, false); });
 
@@ -86,9 +82,9 @@ export default async function capacityPage(ctx) {
   async function loadSales() {
     // Bugün henüz bitmediği için dahil edilmez
     salesTo = addDays(today(), -1);
-    salesFrom = addDays(salesTo, -(period - 1));
+    salesFrom = salesTo;
     try {
-      const { days } = await fetchSalesDaily(salesFrom, salesTo);
+      const { days } = await fetchAllSales();
       // Baştaki ve sondaki etiket yüklenmemiş günler sayılmaz (henüz yüklenmemiş gün satışı düşük göstermesin)
       const first = days.findIndex((d) => d.has);
       let last = days.length - 1;
@@ -126,12 +122,12 @@ export default async function capacityPage(ctx) {
     const warn = [depoWarn, stockWarn].filter(Boolean);
     mount($('#cHead'), html`${warn.map((w) => html`<div class="callout warn" style="margin-bottom:8px">${icon('alert')}<div class="c">${w}</div></div>`)}
       <details class="iv-info small muted"><summary>${partList.length ? `${n(partList.length)} depo malzemesi` : 'Depo verisi yok'} · satış ${trDate(salesFrom)} – ${trDate(salesTo)} (${salesDays} gün) <span class="xs">(ayrıntı)</span></summary>
-        <div class="xs" style="margin-top:6px">Depo tablosu okundu: ${depoAt ? trDateTime(depoAt) : '—'} · Sipariş stok tablosu: ${finishedAt ? trDateTime(finishedAt) : '—'} · Günlük ortalama ${num1(dailyOrders)} sipariş. Satış hızı, seçilen dönemde siteye yüklenen etiketlerden (kampanya hediyeleri dahil) hesaplanır; bugün dahil değildir.</div></details>`);
+        <div class="xs" style="margin-top:6px">Depo tablosu okundu: ${depoAt ? trDateTime(depoAt) : '—'} · Sipariş stok tablosu: ${finishedAt ? trDateTime(finishedAt) : '—'} · Günlük ortalama ${num1(dailyOrders)} sipariş. Satış hızı, siteye yüklenmiş tüm etiketlerden (ilk günden dünkü güne kadar, kampanya hediyeleri dahil) hesaplanır; bugün dahil değildir.</div></details>`);
     const rows = result.rows.filter((r) => r.mode === 'made' || r.mode === 'ready');
     const crit = rows.filter((r) => r.daysLeft < CRIT).length, warnN = rows.filter((r) => r.daysLeft >= CRIT && r.daysLeft < WARN).length;
     const waiting = result.rows.filter((r) => r.mode === 'none' && r.units > 0).length;
     mount($('#cKpis'), html`<div class="kpis">
-      <div class="kpi"><div class="l">${icon('box')}Takip edilen ürün</div><div class="v">${n(rows.length)}</div><div class="s">reçeteli / hazır gelen</div></div>
+      <div class="kpi"><div class="l">${icon('box')}Takip edilen ürün</div><div class="v">${n(rows.length)}</div><div class="s">reçeteli / hazır alınan</div></div>
       <div class="kpi"><div class="l">${icon('alert')}Kritik</div><div class="v" style="color:var(--danger)">${n(crit)}</div><div class="s">${CRIT} günden az yeter</div></div>
       <div class="kpi"><div class="l">Yakında</div><div class="v" style="color:var(--warn)">${n(warnN)}</div><div class="s">${CRIT}–${WARN} gün</div></div>
       <div class="kpi"><div class="l">${icon('edit')}Reçete bekleyen</div><div class="v">${n(waiting)}</div><div class="s">satışı olan, reçetesi yok</div></div>
@@ -154,7 +150,7 @@ export default async function capacityPage(ctx) {
       ${rows.length ? rows.map((r) => html`<tr>
         <td class="mc-main"><b>${r.product.name}</b><div class="muted xs">${[r.product.sku, r.product.brand].filter(Boolean).join(' · ')}</div><span class="badge ${r.mode === 'made' ? 'info' : r.mode === 'ready' ? 'violet' : ''}">${MODES[r.mode]}</span></td>
         <td class="small" data-l="Malzemeler" style="min-width:220px;max-width:330px">${r.mode === 'made' ? r.items.map((x) => html`<div class="${r.bottleneck === x && r.items.length > 1 ? 'cap-bn' : ''}" title="${x.shared ? `Ortak malzeme: stokun %${Math.round(x.share * 100)}'i bu ürüne ayrıldı (satış oranına göre). Tek başına kullanılsa ${n(x.solo)} adet yeterdi.` : ''}">${num1(x.qty)}× ${x.name}${x.found ? '' : html` <span class="badge err">depoda yok</span>`}: <span class="muted">${n(x.stock)}${x.shared ? html` (%${Math.round(x.share * 100)} pay)` : ''}</span> → <b>${n(x.can)}</b></div>`)
-          : r.mode === 'ready' ? (r.rec.ready ? html`<div>Depodaki hazır ürün: ${r.readyName}: <b>${n(r.readyStock)}</b></div>` : html`<span class="muted">Dışarıdan hazır geliyor</span>`)
+          : r.mode === 'ready' ? (r.rec.ready ? html`<div>Depodaki hazır ürün: ${r.readyName}: <b>${n(r.readyStock)}</b></div>` : html`<span class="muted">Hazır alınıyor</span>`)
           : r.mode === 'skip' ? html`<span class="muted">Takip edilmiyor</span>` : html`<span class="muted">Reçete tanımlanmadı</span>`}</td>
         <td class="num" data-l="Satışa hazır stok">${finished ? n(r.finished || 0) : '—'}</td>
         <td class="num" data-l="Yapılabilir">${r.mode === 'made' ? n(r.makeable) : r.mode === 'ready' && r.rec.ready ? '+' + n(r.readyStock) : '—'}</td>
@@ -162,7 +158,7 @@ export default async function capacityPage(ctx) {
         <td class="num" data-l="Günlük satış">${num1(r.daily)}${r.perOrder ? html`<div class="muted xs nowrap">sipariş başı ${num1(r.perOrder)}</div>` : ''}</td>
         <td class="nowrap" data-l="Yeter">${daysBadge(r.daysLeft)}<div class="muted xs">${until(r.daysLeft)}</div></td>
         <td class="num" data-l="Karşılar">${r.ordersLeft == null ? '—' : html`${n(Math.floor(r.ordersLeft))} <span class="muted xs">sipariş</span>`}</td>
-        ${canEdit ? html`<td class="nowrap"><button class="btn sm" data-edit="${r.id}">${icon('edit')}${r.mode === 'none' ? 'Reçete ekle' : 'Düzenle'}</button></td>` : ''}
+        ${canEdit ? html`<td class="nowrap">${r.mode === 'none' ? html`<button class="btn sm" data-edit="${r.id}">${icon('plus')}Reçete ekle</button>` : html`<button class="btn sm icon" data-edit="${r.id}" title="Reçeteyi düzenle" aria-label="Reçeteyi düzenle">${icon('edit')}</button>`}</td>` : ''}
       </tr>`) : html`<tr><td colspan="9">${emptyState('box', filter === 'recipe' ? 'Henüz reçete yok' : 'Ürün yok', filter === 'recipe' ? (canEdit ? '“Reçete bekleyenler” ya da “Tümü” sekmesinden bir ürün seçip “Reçete ekle” ile malzemelerini girin.' : 'Bir yöneticinin ürün reçetelerini girmesi gerekiyor.') : '')}</td></tr>`}
     </tbody></table></div>`);
     body.addEventListener('click', (e) => { const b = e.target.closest('[data-edit]'); if (b) editRecipe(b.dataset.edit); });
@@ -191,8 +187,8 @@ export default async function capacityPage(ctx) {
     mount(body, html`<div class="card-b small" style="line-height:1.7">
       <p><b>Yapılabilir</b> = reçetedeki her malzemenin stoku ÷ ürün başına adedi; en az olan belirler (darboğaz). Örnek: 4 blister + 1 kutu + 1 emniyet bandı; 4.000 blister, 900 kutu, 5.000 bant varsa 900 adet yapılabilir (kutu yetmiyor).</p>
       <p><b>Ortak malzeme</b>: aynı malzeme birkaç üründe kullanılıyorsa stok, ürünlerin günlük tüketimine göre (günlük satış × ürün başına adet) paylaştırılır. Çok satan ürün büyük payı alır; hiç satış yoksa eşit bölünür.</p>
-      <p><b>Satışa hazır stok</b>: Sipariş Stok Kontrol sayfasındaki tablodan (KALAN) okunan hazır ürün. <b>Hazır geliyor</b> seçilen ürünlerde depodaki hazır ürün de (seçildiyse) eklenir.</p>
-      <p><b>Toplam</b> = satışa hazır stok + yapılabilir. <b>Günlük satış</b> = seçilen dönemde yüklenen etiketlerdeki adet ÷ gün (ilk veri gününden itibaren). <b>Yeter</b> = toplam ÷ günlük satış. <b>Karşılar</b> = toplam ÷ sipariş başına düşen adet.</p>
+      <p><b>Satışa hazır stok</b>: Sipariş Stok Kontrol sayfasındaki tablodan (KALAN) okunan hazır ürün. <b>Hazır alınıyor</b> seçilen ürünlerde depodaki hazır ürün de (seçildiyse) eklenir.</p>
+      <p><b>Toplam</b> = satışa hazır stok + yapılabilir. <b>Günlük satış</b> = sitedeki tüm etiketlerdeki adet ÷ gün (ilk etiket gününden dünkü güne kadar). <b>Yeter</b> = toplam ÷ günlük satış. <b>Karşılar</b> = toplam ÷ sipariş başına düşen adet.</p>
       <p class="muted">Örnek: günde 900 adet satılıyor, sipariş başına 3 adet düşüyor, toplam 90.000 ise 100 gün yeter ve 30.000 sipariş karşılanır.</p></div>`);
   }
 
@@ -201,7 +197,7 @@ export default async function capacityPage(ctx) {
     const p = state.config.products.find((x) => x.id === pid);
     if (!p) return;
     const cur = recipes[pid] || { mode: 'made', parts: [], ready: null, note: '' };
-    let mode = cur.mode || 'made';
+    let mode = cur.mode === 'ready' ? 'ready' : 'made';
     const label = (x) => `${x.name}${x.sku ? ' · ' + x.sku : ''} · stok ${n(x.qty)}`;
     const byLabel = new Map(partList.map((x) => [label(x), x]));
     const byKey = new Map(partList.map((x) => [x.key, x]));
@@ -211,10 +207,9 @@ export default async function capacityPage(ctx) {
       title: `Reçete · ${p.name}`,
       size: 'lg',
       body: html`<datalist id="capParts">${partList.map((x) => html`<option value="${label(x)}"></option>`)}</datalist>
-        <div class="seg" id="rmode" style="margin-bottom:12px">${['made', 'ready', 'skip'].map((k) => html`<button type="button" data-m="${k}" class="${mode === k ? 'on' : ''}">${MODES[k]}</button>`)}</div>
-        <div id="rMade" class="${mode === 'made' ? '' : 'hidden'}"><p class="small muted">Bu ürünün 1 adedini satışa hazırlamak için hangi depo malzemesinden kaç adet kullanılıyor? (ör. 4 blister + 1 kutu + 1 emniyet bandı)</p><div id="rParts">${(cur.parts.length ? cur.parts : [null]).map(partRow)}</div><button type="button" class="btn sm" id="rAdd">${icon('plus')}Malzeme ekle</button></div>
-        <div id="rReady" class="${mode === 'ready' ? '' : 'hidden'}"><p class="small muted">Ürün dışarıdan hazır geliyor. Depo tablosunda hazır ürün olarak takip ediliyorsa seçin; stoku toplama eklenir (isteğe bağlı).</p><input class="input" list="capParts" id="rReadyIn" placeholder="Depodaki hazır ürün (isteğe bağlı)…" value="${cur.ready ? show(cur.ready.key, cur.ready.name) : ''}" style="width:100%"></div>
-        <div id="rSkip" class="${mode === 'skip' ? '' : 'hidden'}"><p class="small muted">Bu ürün kapasite hesabına katılmaz.</p></div>
+        <div class="seg" id="rmode" style="margin-bottom:12px">${['made', 'ready'].map((k) => html`<button type="button" data-m="${k}" class="${mode === k ? 'on' : ''}">${MODES[k]}</button>`)}</div>
+        <div id="rMade" class="${mode === 'made' ? '' : 'hidden'}"><p class="small muted">Bu ürünün 1 adedini fabrikada satışa hazırlamak için hangi depo malzemesinden kaç adet kullanılıyor? (ör. 4 blister + 1 kutu + 1 emniyet bandı)</p><div id="rParts">${(cur.parts.length ? cur.parts : [null]).map(partRow)}</div><button type="button" class="btn sm" id="rAdd">${icon('plus')}Malzeme ekle</button></div>
+        <div id="rReady" class="${mode === 'ready' ? '' : 'hidden'}"><p class="small muted">Ürün hazır alınıyor. Depo tablosunda hazır ürün olarak takip ediliyorsa seçin; stoku toplama eklenir (isteğe bağlı).</p><input class="input" list="capParts" id="rReadyIn" placeholder="Depodaki hazır ürün (isteğe bağlı)…" value="${cur.ready ? show(cur.ready.key, cur.ready.name) : ''}" style="width:100%"></div>
         <label class="small" style="display:block;margin-top:12px">Not (isteğe bağlı)<input class="input" id="rNote" value="${cur.note || ''}" maxlength="300" style="width:100%"></label>
         ${partList.length ? '' : html`<div class="callout warn" style="margin-top:10px">${icon('alert')}<div class="c">Depo malzeme listesi okunamadı; önce Depo Stok Kontrol tablosunun bağlı ve okunabilir olduğundan emin olun.</div></div>`}`,
       actions: [...(recipes[pid] ? [{ label: 'Reçeteyi sil', value: 'del', variant: 'danger' }] : []), { label: 'Vazgeç', value: 'cancel' }, { label: 'Kaydet', value: 'save', variant: 'primary' }],
@@ -225,7 +220,6 @@ export default async function capacityPage(ctx) {
           d.querySelectorAll('#rmode button').forEach((x) => x.classList.toggle('on', x === b));
           d.querySelector('#rMade').classList.toggle('hidden', mode !== 'made');
           d.querySelector('#rReady').classList.toggle('hidden', mode !== 'ready');
-          d.querySelector('#rSkip').classList.toggle('hidden', mode !== 'skip');
         });
         d.querySelector('#rAdd').addEventListener('click', () => { const w = document.createElement('div'); mount(w, partRow(null)); d.querySelector('#rParts').appendChild(w.firstElementChild); w.remove(); d.querySelector('#rParts').lastElementChild.querySelector('input').focus(); });
         d.querySelector('#rParts').addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) b.closest('.cap-part').remove(); });
@@ -251,7 +245,7 @@ export default async function capacityPage(ctx) {
             if (same) same.qty += qty; else payload.parts.push({ key: x.key, name: x.name, qty });
           }
           if (bad.length) { toast('Depo listesinde bulunamadı: ' + bad.join(', ') + ' — listeden seçin', 'err'); return false; }
-          if (!payload.parts.length) { toast('En az bir malzeme seçin ya da “Hazır geliyor / Takip etme” seçeneğini kullanın', 'err'); return false; }
+          if (!payload.parts.length) { toast('En az bir malzeme seçin ya da “Hazır alınıyor” seçeneğini kullanın', 'err'); return false; }
         }
         if (mode === 'ready') {
           const txt = d.querySelector('#rReadyIn').value.trim();

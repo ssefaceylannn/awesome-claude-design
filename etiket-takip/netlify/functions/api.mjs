@@ -357,7 +357,7 @@ const READ_PAGES = [
   [/^inv\/depo/, ['depo']],
   [/^recipes$/, ['capacity']],
   [/^sales\/daily$/, ['reports', 'capacity', 'dashboard']],
-  [/^(forecast\/log|ai\/status)$/, ['reports']],
+  [/^forecast\/log$/, ['reports']],
   [/^inv\/envanter/, ['envanter']],
   [/^(dispatch|batches|batch\/refs)$/, ['upload']],
 ];
@@ -784,43 +784,6 @@ function cleanRecipe(b) {
   return { mode, parts, ready: mode === 'ready' ? ready : null, note: str(b.note, 300) };
 }
 
-// ------------------------------------------------------------------ yapay zeka (Gemini): yalnızca toplu satış rakamları gönderilir
-const AI_DAILY_LIMIT = 60;
-async function askGemini(user, b) {
-  const key = env('GEMINI_API_KEY');
-  if (!key) throw new HttpError(400, 'Yapay zeka bağlı değil: Netlify → Site configuration → Environment variables bölümüne GEMINI_API_KEY ekleyin (anahtar: aistudio.google.com/apikey)');
-  const q = str(b.question, 1500);
-  if (!q) throw new HttpError(400, 'Soru boş');
-  const data = JSON.stringify(b.data ?? {}).slice(0, 60000);
-  const day = todayTR();
-  let used = 0;
-  await update(`ailimit/${day}`, (cur) => { const c = cur || {}; used = (c[user.u] || 0) + 1; if (used > AI_DAILY_LIMIT) return undefined; c[user.u] = used; return c; }, {});
-  if (used > AI_DAILY_LIMIT) throw new HttpError(429, `Günlük yapay zeka soru sınırı (${AI_DAILY_LIMIT}) doldu`);
-  const model = str(env('GEMINI_MODEL') || 'gemini-2.5-flash', 60).replace(/[^\w.-]/g, '');
-  const system = 'Sen bir e-ticaret satış ve stok analistisin. Türkçe, kısa ve net cevap ver. Yalnızca verilen JSON verisine dayan; veride olmayan şeyi uydurma, emin değilsen söyle. Rakamları Türkçe biçimde yaz (1.234). Tahminlerde aralık ve gerekçe ver; verinin "accuracy" alanındaki geçmiş tahmin başarısını dikkate al. Başlık ve madde işaretleri kullanabilirsin.';
-  let r;
-  try {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: `Soru: ${q}\n\nVeri (JSON):\n${data}` }] }],
-        generationConfig: { temperature: 0.3, maxOutputTokens: 1800, ...(/2\.5-flash/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}) },
-      }),
-      signal: AbortSignal.timeout(9000),
-    });
-  } catch { throw new HttpError(504, 'Yapay zeka zamanında cevap vermedi; soruyu kısaltıp tekrar deneyin'); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
-    throw new HttpError(502, r.status === 400 && /API key/i.test(msg) ? 'Gemini anahtarı geçersiz (GEMINI_API_KEY)' : r.status === 429 ? 'Gemini kullanım sınırı doldu, biraz sonra tekrar deneyin' : 'Yapay zeka hatası: ' + str(msg, 200));
-  }
-  const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((x) => x.text || '').join('').trim();
-  if (!text) throw new HttpError(502, 'Yapay zeka boş cevap döndü');
-  return json({ text, model, used, limit: AI_DAILY_LIMIT });
-}
-
 // ------------------------------------------------------------------ depo / ürün envanter (Google tabloları, yalnızca okuma)
 // depo: kendi tablosu (varsayılan aşağıdaki); envanter: Sipariş Stok Kontrol'ün tablosu. Tablolara hiçbir şey yazılmaz;
 // tablo linkten Excel (.xlsx) olarak indirilir ve tüm sekmeleri tarayıcıda okunur (yedek: sekme başına CSV).
@@ -1116,11 +1079,10 @@ export default async (req) => {
     // Kendi şifresini değiştir (her rol). Netlify'daki USERS değişmez; yeni şifre sitede şifrelenmiş olarak saklanır.
     if (path === 'password' && m === 'POST') return await changePassword(req, user);
     await applyPerms(user, path, m);
-    // Raporlar: yapay zekaya soru ve tahmin kaydı (Raporlar'ı görebilen herkes)
-    if ((path === 'ai/ask' || path === 'forecast/log') && m === 'POST') {
+    // Raporlar: günlük tahmin kaydı (Raporlar'ı görebilen herkes; ileride gerçekleşenle karşılaştırılır)
+    if (path === 'forecast/log' && m === 'POST') {
       if ((user.levels || {}).reports === 'none') throw new HttpError(403, 'Raporlar sayfasına erişim yetkiniz yok');
       const b = await body(req);
-      if (path === 'ai/ask') return await askGemini(user, b);
       const date = todayTR();
       const items = (Array.isArray(b.items) ? b.items : []).slice(0, 80).map((x) => ({ id: str(x.id, 60), method: str(x.method, 30), f: (Array.isArray(x.f) ? x.f : []).slice(0, 31).map((v) => Math.max(0, Math.round(Number(v) || 0))), start: isYmd(x.start) ? x.start : date }));
       await setJSON(`fclog/${date}`, { date, at: nowIso(), by: user.u, items });
@@ -1183,7 +1145,6 @@ export default async (req) => {
     if (path === 'import' && m === 'POST') return await importOrders(req, user);
     if (path === 'orders' && m === 'GET') return await getOrders(url);
     if (path === 'sales/daily' && m === 'GET') return await getSalesDaily(url);
-    if (path === 'ai/status' && m === 'GET') return json({ enabled: !!env('GEMINI_API_KEY'), model: env('GEMINI_MODEL') || 'gemini-2.5-flash' });
     if (path === 'forecast/log' && m === 'GET') {
       const keys = (await listKeys('fclog/')).sort().slice(-60);
       return json({ logs: (await pmap(keys, 12, (k) => getJSON(k))).filter(Boolean) });

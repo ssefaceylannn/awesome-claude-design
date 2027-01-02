@@ -1,7 +1,7 @@
 // Raporlar: satış özeti, ürün / marka / kategori / mağaza / platform kırılımları, haftanın günü, tahmin ve
-// yapay zekaya soru. Veriler siteye yüklenen etiketlerden gelir (müşteri bilgisi kullanılmaz). Yalnızca okur.
-import { html, mount, icon, n, toast, busy, emptyState, trDate, addDays, today, collator, esc, raw, DOW, pLabel, parseYmd } from '../core/ui.js';
-import { api, fetchSalesDaily } from '../core/api.js';
+// tahmin. Veriler siteye yüklenen etiketlerden gelir (müşteri bilgisi kullanılmaz). Yalnızca okur.
+import { html, mount, icon, n, toast, busy, emptyState, trDate, addDays, today, collator, raw, DOW, pLabel, parseYmd } from '../core/ui.js';
+import { api, fetchSalesDaily, fetchAllSales } from '../core/api.js';
 import { barChart } from '../core/widgets.js';
 import { forecast, scoreLogs, METHODS } from '../shared/forecast.js';
 import { fold } from '../shared/text.js';
@@ -10,7 +10,6 @@ const PREF = 'et-reports';
 const loadPref = () => { try { return JSON.parse(localStorage.getItem(PREF) || '{}'); } catch { return {}; } };
 const savePref = (p) => { try { localStorage.setItem(PREF, JSON.stringify({ ...loadPref(), ...p })); } catch { /* yok */ } };
 const PRESETS = [['7', 'Son 7 gün'], ['30', 'Son 30 gün'], ['90', 'Son 90 gün'], ['month', 'Bu ay'], ['lastmonth', 'Geçen ay']];
-const HIST = 140; // tahmin için geriye dönük gün
 const H = 30; // tahmin ufku
 const num1 = (v) => (Math.abs(v) >= 10 || v === 0 ? n(v) : v.toLocaleString('tr-TR', { maximumFractionDigits: 1 }));
 const pctTxt = (v) => (v == null || !Number.isFinite(v) ? '—' : `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
@@ -30,7 +29,7 @@ export default async function reportsPage(ctx) {
   let preset = PRESETS.some(([k]) => k === pref.preset) ? pref.preset : '30';
   let [from, to] = rangeOf(preset);
   let view = 'summary', q = '';
-  let cur = null, prev = null, products = [], hist = null, fcCache = null, aiStatus = null, logs = null;
+  let cur = null, prev = null, products = [], hist = null, fcCache = null, logs = null, prod = '';
 
   mount(ctx.actions, html`<button class="btn" id="rRefresh">${icon('refresh')}Yenile</button>`);
   mount(ctx.el, html`<div class="stack">
@@ -40,7 +39,7 @@ export default async function reportsPage(ctx) {
       <span class="small muted" id="rCmp"></span>
     </div></div>
     <div id="rKpis"></div>
-    <div class="card"><div class="tabs" id="rTabs">${[['summary', 'Özet', 'dashboard'], ['products', 'Ürünler', 'box'], ['stores', 'Mağaza & Platform', 'store'], ['forecast', 'Tahmin', 'chart'], ['ai', 'Yapay zekaya sor', 'sparkle']].map(([v, l, ic]) => html`<button data-v="${v}" class="${v === view ? 'on' : ''}">${icon(ic)} ${l}</button>`)}</div><div id="rBody"></div></div>
+    <div class="card"><div class="tabs" id="rTabs">${[['summary', 'Özet', 'dashboard'], ['products', 'Ürünler', 'box'], ['stores', 'Mağaza & Platform', 'store'], ['forecast', 'Tahmin', 'chart']].map(([v, l, ic]) => html`<button data-v="${v}" class="${v === view ? 'on' : ''}">${icon(ic)} ${l}</button>`)}</div><div id="rBody"></div></div>
   </div>`);
   const $ = (s) => ctx.el.querySelector(s);
   const fresh = (sel) => { const old = $(sel); const el = old.cloneNode(false); old.replaceWith(el); return el; };
@@ -90,10 +89,10 @@ export default async function reportsPage(ctx) {
   }
   async function loadHistory() {
     if (hist) return hist;
-    const end = addDays(today(), -1), start = addDays(end, -(HIST - 1));
-    const r = await fetchSalesDaily(start, end);
+    // Tahmin sitedeki tüm satış geçmişini kullanır
+    const r = await fetchAllSales();
     products = r.products;
-    hist = { start, end, days: r.days };
+    hist = { start: r.days.length ? r.days[0].date : addDays(today(), -1), end: addDays(today(), -1), days: r.days };
     return hist;
   }
   async function loadLogs() {
@@ -124,7 +123,6 @@ export default async function reportsPage(ctx) {
     if (view === 'products') return drawProducts();
     if (view === 'stores') return drawStores();
     if (view === 'forecast') return drawForecast();
-    if (view === 'ai') return drawAi();
   }
 
   function groupBy(R, field) {
@@ -134,25 +132,50 @@ export default async function reportsPage(ctx) {
   }
   function drawSummary() {
     const body = fresh('#rBody');
-    const chart = barChart(cur.days.map((d) => ({ key: d.date, label: trDate(d.date).slice(0, 5), a: d.orders || 0, b: 0, title: `${trDate(d.date, true)}: ${n(d.orders)} sipariş · ${n(d.units)} ürün` })), { h: 220 });
+    const P = pById();
+    // Ürün seçimi: boş = tüm ürünler. Satışı olanlar en üstte (çoktan aza)
+    const sold = [...new Set([...cur.products.keys(), ...prev.products.keys()])].sort((a, b) => ((cur.products.get(b) || {}).units || 0) - ((cur.products.get(a) || {}).units || 0));
+    const rest = products.filter((p) => !sold.includes(p.id) && p.active !== false).map((p) => p.id);
+    if (prod && !P.has(prod) && !sold.includes(prod)) prod = '';
+    const pname = (id) => (P.get(id) || { name: id }).name;
+    const val = (d) => (prod ? ((d.p || {})[prod] || [0])[0] : d.orders || 0);
+    const unitWord = prod ? 'adet' : 'sipariş';
+    const chart = barChart(cur.days.map((d) => ({ key: d.date, label: trDate(d.date).slice(0, 5), a: val(d), b: 0, title: prod ? `${trDate(d.date, true)}: ${n(val(d))} adet ${pname(prod)}` : `${trDate(d.date, true)}: ${n(d.orders)} sipariş · ${n(d.units)} ürün` })), { h: 220 });
     // Haftanın günü (veri olan günlerin ortalaması)
-    const wd = Array.from({ length: 7 }, () => ({ o: 0, u: 0, c: 0 }));
-    for (const d of cur.days) if (d.has) { const w = wd[parseYmd(d.date).getDay()]; w.o += d.orders; w.u += d.units; w.c++; }
+    const wd = Array.from({ length: 7 }, () => ({ v: 0, c: 0 }));
+    for (const d of cur.days) if (d.has) { const w = wd[parseYmd(d.date).getDay()]; w.v += val(d); w.c++; }
     const order = [1, 2, 3, 4, 5, 6, 0];
-    const maxW = Math.max(1, ...wd.map((w) => (w.c ? w.o / w.c : 0)));
-    const brands = [...groupBy(cur, 'brand').entries()].sort((a, b) => b[1] - a[1]);
-    const pb = groupBy(prev, 'brand');
-    const cats = [...groupBy(cur, 'category').entries()].sort((a, b) => b[1] - a[1]);
-    const pc = groupBy(prev, 'category');
+    const maxW = Math.max(1, ...wd.map((w) => (w.c ? w.v / w.c : 0)));
     const tot = Math.max(1, cur.units);
     const mini = (rows, prevMap) => html`<table class="t"><tbody>${rows.slice(0, 12).map(([k, v]) => html`<tr><td>${k}</td><td class="num">${n(v)}</td><td class="num muted small">%${Math.round((v / tot) * 100)}</td><td class="num">${deltaBadge(v, prevMap.get(k) || 0)}</td></tr>`)}</tbody></table>`;
-    mount(body, html`<div class="card-b"><div class="small muted" style="margin-bottom:6px">Günlük sipariş</div><div id="rChart"></div></div>
+    let side;
+    if (prod) {
+      const c = cur.products.get(prod) || { units: 0, orders: 0, campaign: 0 }, pv = prev.products.get(prod) || { units: 0, orders: 0 };
+      const D = Math.max(1, cur.withData || cur.days.length);
+      const meta = P.get(prod) || {};
+      const row = (l, v) => html`<tr><td class="muted">${l}</td><td class="num"><b>${v}</b></td></tr>`;
+      side = html`<div><b class="small">${pname(prod)}</b><div class="muted xs">${[meta.sku, meta.brand, meta.category].filter(Boolean).join(' · ')}</div><table class="t"><tbody>
+        ${row('Satılan adet', html`${n(c.units)} ${deltaBadge(c.units, pv.units)}`)}${row('Önceki dönem', n(pv.units))}${row('Sipariş', n(c.orders))}${row('Günlük ortalama', num1(c.units / D) + ' adet')}
+        ${row('Sipariş başına', c.orders ? num1(c.units / c.orders) + ' adet' : '—')}${row('Kampanya hediyesi', n(c.campaign))}${row('Toplam satıştaki payı', '%' + ((c.units / tot) * 100).toLocaleString('tr-TR', { maximumFractionDigits: 1 }))}
+      </tbody></table><a class="small" href="#/product?id=${encodeURIComponent(prod)}">Ürün sayfasını aç →</a></div>`;
+    } else {
+      const brands = [...groupBy(cur, 'brand').entries()].sort((a, b) => b[1] - a[1]);
+      const cats = [...groupBy(cur, 'category').entries()].sort((a, b) => b[1] - a[1]);
+      side = html`<div><b class="small">Marka (ürün adedi)</b>${brands.length ? mini(brands, groupBy(prev, 'brand')) : emptyState('tag', 'Veri yok', '')}</div>
+        <div><b class="small">Kategori (ürün adedi)</b>${cats.length ? mini(cats, groupBy(prev, 'category')) : emptyState('tag', 'Veri yok', '')}</div>`;
+    }
+    mount(body, html`<div class="card-b" style="padding-bottom:0"><label class="row wrap" style="gap:8px"><span class="small muted">Ürün:</span><select class="input" id="rProd" style="max-width:360px;flex:1 1 220px;min-width:0">
+        <option value="">Tüm ürünler (sipariş sayısı)</option>
+        ${sold.length ? html`<optgroup label="Satışı olanlar">${sold.map((id) => html`<option value="${id}" ${prod === id ? 'selected' : ''}>${pname(id)} · ${n((cur.products.get(id) || {}).units || 0)}</option>`)}</optgroup>` : ''}
+        ${rest.length ? html`<optgroup label="Bu dönemde satışı yok">${rest.map((id) => html`<option value="${id}" ${prod === id ? 'selected' : ''}>${pname(id)}</option>`)}</optgroup>` : ''}
+      </select></label></div>
+      <div class="card-b"><div class="small muted" style="margin-bottom:6px">${prod ? `Günlük satış adedi · ${pname(prod)}` : 'Günlük sipariş'}</div><div id="rChart"></div></div>
       <div class="card-b grid2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px">
-        <div><b class="small">Haftanın günü (ortalama sipariş)</b><table class="t"><tbody>${order.map((i) => { const w = wd[i]; const v = w.c ? w.o / w.c : 0; return html`<tr><td style="width:90px">${DOW[i]}</td><td><div style="height:8px;border-radius:4px;background:var(--brand);width:${Math.round((v / maxW) * 100)}%"></div></td><td class="num">${num1(v)}</td></tr>`; })}</tbody></table></div>
-        <div><b class="small">Marka (ürün adedi)</b>${brands.length ? mini(brands, pb) : emptyState('tag', 'Veri yok', '')}</div>
-        <div><b class="small">Kategori (ürün adedi)</b>${cats.length ? mini(cats, pc) : emptyState('tag', 'Veri yok', '')}</div>
+        <div><b class="small">Haftanın günü (ortalama ${unitWord})</b><table class="t"><tbody>${order.map((i) => { const w = wd[i]; const v = w.c ? w.v / w.c : 0; return html`<tr><td style="width:90px">${DOW[i]}</td><td><div style="height:8px;border-radius:4px;background:var(--brand);width:${Math.round((v / maxW) * 100)}%"></div></td><td class="num">${num1(v)}</td></tr>`; })}</tbody></table></div>
+        ${side}
       </div>`);
     body.querySelector('#rChart').appendChild(chart);
+    body.querySelector('#rProd').addEventListener('change', (e) => { prod = e.target.value; drawSummary(); });
   }
 
   function drawProducts() {
@@ -252,7 +275,7 @@ export default async function reportsPage(ctx) {
 
   async function drawForecast() {
     const body = fresh('#rBody');
-    mount(body, html`<div class="loading"><div class="spin"></div><span>Son ${HIST} günün satışları okunuyor ve tahmin hesaplanıyor…</span></div>`);
+    mount(body, html`<div class="loading"><div class="spin"></div><span>Tüm satış geçmişi okunuyor ve tahmin hesaplanıyor…</span></div>`);
     let F;
     try { F = await computeForecasts(); } catch (e) { mount(body, html`<div class="callout err">${icon('alert')}<div class="c"><b>Tahmin hesaplanamadı</b>${e.message}</div></div>`); return; }
     if (!ctx.isCurrent() || view !== 'forecast') return;
@@ -277,68 +300,6 @@ export default async function reportsPage(ctx) {
           <td data-l="Eğilim">${trendTxt(x.f)}</td><td class="num" data-l="Yoğun gün" title="Son 60 günün en yoğun %10'luk günlerindeki satış (en yüksek ${n(x.f.peak)})">${n(x.f.p90)}</td><td data-l="Doğruluk">${accTxt(x.f)}</td></tr>`)}
       </tbody></table></div>
       <div class="card-b xs muted">Tahminler yalnızca geçmiş satış hızına dayanır; kampanya, stok bitmesi, fiyat değişikliği ve özel günler gibi etkileri bilemez. Bu yüzden karar verirken bir aralık olarak düşünün.</div>`);
-  }
-
-  // ------------------------------------------------------------ yapay zeka
-  function mdToHtml(t) {
-    const lines = esc(t).split('\n');
-    let out = '', inList = false;
-    for (let l of lines) {
-      l = l.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
-      const li = /^\s*[-*•]\s+(.*)/.exec(l);
-      if (li) { if (!inList) { out += '<ul>'; inList = true; } out += `<li>${li[1]}</li>`; continue; }
-      if (inList) { out += '</ul>'; inList = false; }
-      const h = /^\s*#{1,4}\s+(.*)/.exec(l);
-      out += h ? `<div style="margin-top:8px"><b>${h[1]}</b></div>` : l.trim() ? `<div>${l}</div>` : '<div style="height:6px"></div>';
-    }
-    return out + (inList ? '</ul>' : '');
-  }
-  async function aiData() {
-    const F = await computeForecasts();
-    const P = pById();
-    const weeks = (y) => { const out = []; for (let i = y.length; i > 0; i -= 7) out.unshift(y.slice(Math.max(0, i - 7), i).reduce((a, b) => a + b, 0)); return out.slice(-16); };
-    const top = [...cur.products.entries()].sort((a, b) => b[1].units - a[1].units).slice(0, 30);
-    const fcBy = new Map(F.items.map((x) => [x.id, x]));
-    return {
-      today: today(),
-      period: { from, to, orders: cur.orders, units: cur.units, campaignOrders: cur.campaignOrders, previous: { orders: prev.orders, units: prev.units } },
-      totalOrders: { weeklyLast16: weeks(F.total.y), forecast: { next7: Math.round(F.total.f.next7), next30: Math.round(F.total.f.next30), dailyRange: F.total.f.band && F.total.f.band.map(Math.round), trend14: F.total.f.change14 }, accuracy: F.total.f.accuracy, savedForecastAccuracy: F.overall.wape == null ? null : 1 - F.overall.wape },
-      products: top.map(([id, x]) => { const f = fcBy.get(id); const m = P.get(id) || { name: id }; return { name: m.name, brand: m.brand, category: m.category, units: x.units, orders: x.orders, previousUnits: (prev.products.get(id) || {}).units || 0, weeklyLast16: f ? weeks(f.y) : null, forecast30: f ? Math.round(f.f.next30) : null, trend14: f ? f.f.change14 : null, busyDay: f ? f.f.p90 : null, accuracy: f ? f.f.accuracy : null }; }),
-      stores: [...cur.stores.values()].sort((a, b) => b.orders - a.orders).slice(0, 15).map((x) => ({ name: x.name, platform: x.platform, orders: x.orders, units: x.units })),
-    };
-  }
-  async function drawAi() {
-    const body = fresh('#rBody');
-    if (!aiStatus) { mount(body, html`<div class="loading"><div class="spin"></div><span>Kontrol ediliyor…</span></div>`); aiStatus = await api.get('ai/status').catch(() => ({ enabled: false })); }
-    if (!ctx.isCurrent() || view !== 'ai') return;
-    if (!aiStatus.enabled) {
-      mount(body, html`<div class="card-b"><div class="callout warn">${icon('sparkle')}<div class="c"><b>Yapay zeka henüz bağlı değil</b>
-        <ol style="margin:6px 0 0 18px;line-height:1.7"><li><b>aistudio.google.com/apikey</b> adresine Google hesabınızla girin → <b>Create API key</b> (API anahtarı oluştur).</li>
-        <li>Netlify → sitenizi seçin → <b>Site configuration → Environment variables → Add a variable</b>: anahtar adı <code>GEMINI_API_KEY</code>, değer olarak kopyaladığınız anahtarı yapıştırın.</li>
-        <li>Siteyi yeniden yayınlayın (Deploys → Trigger deploy) ya da bir sonraki güncellemeyi bekleyin; bu sekme açılır.</li></ol>
-        <div class="xs muted" style="margin-top:6px">Anahtarı kimseyle paylaşmayın, sohbete ya da koda yazmayın. Yapay zekaya yalnızca toplu satış rakamları gönderilir; müşteri adı, adres, telefon gönderilmez. Ücretsiz katmanda Google gönderilen verileri ürün geliştirmede kullanabilir.</div></div></div></div>`);
-      return;
-    }
-    const QUICK = ['Hangi ürünlerin satışı önümüzdeki ay artacak, hangileri azalacak? Ne kadar?', 'Bu dönemi önceki dönemle karşılaştır, öne çıkanları özetle', 'Satışı düşen ürünler ve olası nedenleri', 'Önümüzdeki 30 gün için en çok satacak 10 ürün ve beklenen adetler', 'Tahminlerin doğruluğunu değerlendir, hangi ürünlerde güvenilmez?'];
-    mount(body, html`<div class="card-b stack">
-      <div class="ai-q">${QUICK.map((t) => html`<button type="button" class="btn sm" data-q="${t}">${t}</button>`)}</div>
-      <div class="row" style="gap:8px;align-items:flex-end"><textarea class="input" id="aiQ" rows="2" maxlength="1500" placeholder="Satışlarla ilgili sorunuzu yazın… (seçili dönem: ${trDate(from)} – ${trDate(to)})" style="flex:1;min-width:0;resize:vertical"></textarea><button class="btn primary" id="aiGo">${icon('sparkle')}Sor</button></div>
-      <div id="aiOut"></div>
-      <div class="xs muted">Cevap, seçili dönemin satışları, son 16 haftanın haftalık toplamları, tahminler ve geçmiş tahmin doğruluğu kullanılarak ${esc(aiStatus.model)} ile üretilir. Yapay zeka hata yapabilir; önemli kararlarda rakamları raporlardan kontrol edin.</div></div>`);
-    const ask = async (question) => {
-      const out = body.querySelector('#aiOut'), btn = body.querySelector('#aiGo');
-      if (!question.trim()) return;
-      busy(btn, true, 'Düşünüyor…');
-      mount(out, html`<div class="loading"><div class="spin"></div><span>Yapay zeka cevaplıyor…</span></div>`);
-      try {
-        const data = await aiData();
-        const r = await api.post('ai/ask', { question, data });
-        mount(out, html`<div class="ai-out">${raw(mdToHtml(r.text))}</div><div class="xs muted" style="margin-top:4px">Bugün ${r.used}/${r.limit} soru kullanıldı.</div>`);
-      } catch (e) { mount(out, html`<div class="callout err">${icon('alert')}<div class="c">${e.message}</div></div>`); }
-      busy(btn, false);
-    };
-    body.addEventListener('click', (e) => { const b = e.target.closest('[data-q]'); if (b) { body.querySelector('#aiQ').value = b.dataset.q; ask(b.dataset.q); } });
-    body.querySelector('#aiGo').addEventListener('click', () => ask(body.querySelector('#aiQ').value));
   }
 
   await load();

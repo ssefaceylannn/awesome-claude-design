@@ -1,5 +1,5 @@
 // Sunucu API istemcisi + paylaşılan uygulama durumu.
-import { addDays, collator } from './ui.js';
+import { addDays, collator, today } from './ui.js';
 import { createContext } from '../shared/calc.js';
 
 async function req(method, path, data) {
@@ -148,6 +148,16 @@ export async function fetchSalesDaily(from, to) {
   for (let d = from; d <= to; d = addDays(d, 1)) days.push((salesCache.get(d) || {}).d || { date: d, has: false, orders: 0, units: 0, p: {}, st: {} });
   if (!salesProducts.length) salesProducts = state.config.products.map((x) => ({ id: x.id, name: x.name, sku: x.sku || '', brand: x.brand || '', category: x.category || '', active: x.active !== false }));
   return { days, products: salesProducts };
+}
+
+/** Sitedeki tüm satış günleri (ilk etiket gününden dünkü güne kadar, en fazla 2 yıl) */
+export async function fetchAllSales() {
+  const y = addDays(today(), -1);
+  let first = y;
+  try { const r = await api.get('days'); const d = (r.days || []).filter((x) => x <= y); if (d.length) first = d[0]; } catch { /* yoksa yalnızca dün */ }
+  const min = addDays(y, -729);
+  if (first < min) first = min;
+  return fetchSalesDaily(first, y);
 }
 
 export function patchCachedOrder(order) {
