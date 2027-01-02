@@ -3,7 +3,7 @@
 import { html, mount, icon, n, toast, trDate, trDateTime, emptyState, addDays, today, modal, collator } from './ui.js';
 import { api, state, can } from './api.js';
 import { parseCsv } from '../shared/csv.js';
-import { parseTab, summarize, byPeriod, itemKey, FIELD_LABEL } from '../shared/inventory.js';
+import { parseTab, summarize, byPeriod, itemKey, FIELD_LABEL, linkSheets, sheetStock } from '../shared/inventory.js';
 import { fold } from '../shared/text.js';
 
 const TITLES = { depo: 'Depo Stok Kontrol', envanter: 'Ürün Envanter Kontrol' };
@@ -60,41 +60,7 @@ export function inventoryPage(kind) {
       }
       return out;
     }
-    /** Okunan sayfaları birbirine bağla: katalog sayfasından SKU/marka/kategori, başka sayfanın kopyası olan hareket sayfalarını tekrar sayma */
-    function linkTabs(list) {
-      const byName = new Map(), bySku = new Map();
-      const put = (x) => {
-        if (!x.name) return;
-        const k = fold(x.name).replace(/\s+/g, ' ').trim();
-        const cur = byName.get(k) || {};
-        byName.set(k, { sku: cur.sku || x.sku || '', brand: cur.brand || x.brand || '', category: cur.category || x.category || '' });
-        if (x.sku) { const s2 = String(x.sku).trim().toUpperCase(); const c2 = bySku.get(s2) || {}; bySku.set(s2, { name: c2.name || x.name, brand: c2.brand || x.brand || '', category: c2.category || x.category || '' }); }
-      };
-      // Katalog: SKU + ürün adı olan ama miktar sütunu olmayan sayfalar (ör. ürün listesi)
-      for (const x of list) if (x.p.kind === 'table' && x.p.cols.sku != null && x.p.cols.name != null) {
-        const C = x.p.cols, g = (r, f) => (C[f] == null ? '' : String(r[C[f]] ?? '').trim());
-        for (let i = x.p.headerRow + 1; i < x.p.rows.length; i++) { const r = x.p.rows[i]; if (g(r, 'sku') && g(r, 'name')) put({ sku: g(r, 'sku'), name: g(r, 'name'), brand: g(r, 'brand'), category: g(r, 'category') }); }
-        x.catalog = true;
-      }
-      for (const x of list) for (const m of x.p.moves) put(m);
-      const fill = (m) => {
-        const k = m.name ? fold(m.name).replace(/\s+/g, ' ').trim() : '';
-        const a = k ? byName.get(k) : null;
-        const sku = m.sku || (a && a.sku) || '';
-        const b = sku ? bySku.get(String(sku).trim().toUpperCase()) : null;
-        return enrich({ ...m, sku, name: m.name || (b && b.name) || '', brand: m.brand || (a && a.brand) || (b && b.brand) || '', category: m.category || (a && a.category) || (b && b.category) || '' });
-      };
-      for (const x of list) { x.p.moves = x.p.moves.map(fill); x.p.balances = x.p.balances.map(fill); }
-      // Kopya hareket sayfası: tüm satırları daha büyük başka bir sayfada da varsa toplamlara katılmaz
-      const key = (m) => `${m.date}|${itemKey(m)}|${m.in}|${m.out}`;
-      const sets = new Map(list.map((x) => [x, new Set(x.p.moves.map(key))]));
-      for (const x of list) {
-        if (!x.p.moves.length) continue;
-        const host = list.find((y) => y !== x && !y.dupOf && y.p.moves.length >= x.p.moves.length && x.p.moves.every((m) => sets.get(y).has(key(m))));
-        if (host) x.dupOf = host.t.name;
-      }
-      return list;
-    }
+    const linkTabs = (list) => linkSheets(list, enrich);
     /** 2) Yedek: sekme başına CSV (sekme adı ya da gid ile) */
     async function loadCsv() {
       const list = (cfg.tabs && cfg.tabs.length ? cfg.tabs : cfg.found && cfg.found.length ? cfg.found.slice(0, 15) : cfg.fallback || []).map((t) => ({ ...t, name: tabLabel(t) }));
@@ -289,25 +255,7 @@ export function inventoryPage(kind) {
       wireSort(body, drawMoves); wireItems(body); wireMore(drawMoves);
     }
 
-    function stockMap() {
-      // Tablodaki "kalan" sayfaları + hareketlerden hesaplanan net (filtre tarihlerinden bağımsız, tüm kayıtlar)
-      const map = new Map();
-      for (const x of tabs) if (!x.dupOf) for (const b of x.p.balances) {
-        const k = itemKey(b);
-        const cur = map.get(k) || { key: k, sku: b.sku, name: b.name, brand: b.brand, category: b.category, sheetBal: null, sheetIn: null, sheetOut: null, tab: x.t.name };
-        if (b.balance != null) cur.sheetBal = (cur.sheetBal || 0) + b.balance;
-        if (b.in != null) cur.sheetIn = (cur.sheetIn || 0) + b.in;
-        if (b.out != null) cur.sheetOut = (cur.sheetOut || 0) + b.out;
-        map.set(k, cur);
-      }
-      for (const s of summarize(allMoves())) {
-        const cur = map.get(s.key) || { key: s.key, sku: s.sku, name: s.name, brand: s.brand, category: s.category, sheetBal: null };
-        Object.assign(cur, { in: s.in, out: s.out, net: s.in - s.out, last: s.last, lastIn: s.lastIn });
-        cur.name = cur.name || s.name; cur.brand = cur.brand || s.brand; cur.category = cur.category || s.category;
-        map.set(s.key, cur);
-      }
-      return [...map.values()];
-    }
+    const stockMap = () => sheetStock(tabs.filter((x) => !x.dupOf), allMoves());
 
     const activePreset = () => (!f.from && !f.to ? '' : f.from === today() && f.to === today() ? 'bugun' : f.from === addDays(today(), -6) && f.to === today() ? '7g' : f.from === addDays(today(), -29) && f.to === today() ? '30g' : null);
     function drawItems() {

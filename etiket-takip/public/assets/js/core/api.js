@@ -78,7 +78,7 @@ export async function saveSection(section, value, summary) {
 const dayCache = new Map(); // tarih → { at, orders }
 const TTL = 60 * 1000;
 
-export function invalidateOrders() { dayCache.clear(); }
+export function invalidateOrders() { dayCache.clear(); salesCache.clear(); }
 
 /** Tarih aralığındaki siparişler (31 günlük parçalar hâlinde, önbellekli) */
 export async function fetchOrders(from, to) {
@@ -119,6 +119,35 @@ export async function fetchOrders(from, to) {
   const out = [];
   for (let d = from; d <= to; d = addDays(d, 1)) out.push(...(dayCache.get(d)?.orders || []));
   return out.sort((a, b) => a.date.localeCompare(b.date) || collator.compare(a.at || '', b.at || ''));
+}
+
+/** Günlük satış özeti (Raporlar / Kapasite): 31 günlük parçalar, önbellekli. { days:[...], products:[...] } */
+const salesCache = new Map();
+let salesProducts = [];
+export async function fetchSalesDaily(from, to) {
+  const need = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) { const c = salesCache.get(d); if (!c || Date.now() - c.at > TTL * 5) need.push(d); }
+  const chunks = [];
+  for (let i = 0; i < need.length;) {
+    let j = i;
+    while (j + 1 < need.length && need[j + 1] === addDays(need[j], 1) && j - i < 30) j++;
+    chunks.push([need[i], need[j]]);
+    i = j + 1;
+  }
+  let k = 0;
+  await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, async () => {
+    while (k < chunks.length) {
+      const [f, t] = chunks[k++];
+      const r = await api.get(`sales/daily?from=${f}&to=${t}`);
+      const at = Date.now();
+      for (const d of r.days) salesCache.set(d.date, { at, d });
+      salesProducts = r.products;
+    }
+  }));
+  const days = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) days.push((salesCache.get(d) || {}).d || { date: d, has: false, orders: 0, units: 0, p: {}, st: {} });
+  if (!salesProducts.length) salesProducts = state.config.products.map((x) => ({ id: x.id, name: x.name, sku: x.sku || '', brand: x.brand || '', category: x.category || '', active: x.active !== false }));
+  return { days, products: salesProducts };
 }
 
 export function patchCachedOrder(order) {

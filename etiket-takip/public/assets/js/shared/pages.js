@@ -18,6 +18,8 @@ export const PAGES = [
   { id: 'scan', label: 'Barkod Kontrol', group: 'Operasyon', icon: 'scan', role: 'personel', edit: 'personel' },
   { id: 'depo', label: 'Depo Stok Kontrol', group: 'Stok & Envanter', icon: 'store', role: 'izleyici', edit: 'admin' },
   { id: 'envanter', label: 'Ürün Envanter Kontrol', group: 'Stok & Envanter', icon: 'sheet', role: 'izleyici', edit: 'admin' },
+  { id: 'capacity', label: 'Reçete & Kapasite', group: 'Stok & Envanter', icon: 'factory', role: 'izleyici', edit: 'admin' },
+  { id: 'reports', label: 'Raporlar', group: 'Analiz', icon: 'chart', role: 'izleyici', edit: 'admin' },
   { id: 'stores', label: 'Mağazalar', group: 'Katalog & Kurallar', icon: 'store', role: 'izleyici', edit: 'admin' },
   { id: 'products', label: 'Ürünler & Sıra', group: 'Katalog & Kurallar', icon: 'box', role: 'izleyici', edit: 'admin' },
   { id: 'matching', label: 'Ürün Eşleştirme', group: 'Katalog & Kurallar', icon: 'link', role: 'izleyici', edit: 'admin' },

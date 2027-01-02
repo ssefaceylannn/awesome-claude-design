@@ -731,4 +731,57 @@ await test('Menü yetkileri: özel ayar yoksa rol kuralları aynen, varsa sayfa 
   assert.ok(Object.values(O).every((v) => v === 'edit'));
 });
 
+await test('Kapasite: reçete, yapılabilecek adet, ortak malzeme satış oranına göre, kaç gün/sipariş yeter', async () => {
+  const { computeCapacity } = await import('../public/assets/js/shared/capacity.js');
+  const products = [{ id: 'edk', name: 'Örnek EDK' }, { id: 'a', name: 'Çok satan' }, { id: 'b', name: 'Az satan' }, { id: 'h', name: 'Hazır içecek' }, { id: 'x', name: 'Reçetesiz' }];
+  const recipes = {
+    edk: { mode: 'made', parts: [{ key: 'S:BL', qty: 4 }, { key: 'S:KT', qty: 1 }, { key: 'S:BANT', qty: 1 }] },
+    a: { mode: 'made', parts: [{ key: 'S:HAM', qty: 2 }] },
+    b: { mode: 'made', parts: [{ key: 'S:HAM', qty: 2 }] },
+    h: { mode: 'ready', parts: [], ready: { key: 'S:HZR' } },
+  };
+  const parts = new Map([['S:BL', { qty: 4001, name: 'Blister' }], ['S:KT', { qty: 900 }], ['S:BANT', { qty: 5000 }], ['S:HAM', { qty: 1000 }], ['S:HZR', { qty: 70 }]]);
+  const finished = new Map([['edk', 100], ['h', 30]]);
+  const sales = new Map([['edk', { units: 900, orders: 300 }], ['a', { units: 90, orders: 90 }], ['b', { units: 10, orders: 10 }], ['h', { units: 30, orders: 10 }]]);
+  const { rows, components } = computeCapacity({ products, recipes, parts, finished, sales, days: 30 });
+  const R = Object.fromEntries(rows.map((r) => [r.id, r]));
+  // EDK: blister 4001/4 = 1000, kutu 900, bant 5000 → 900 (darboğaz kutu); toplam 1000; günde 30 → 33,3 gün; sipariş başı 3 → 333 sipariş
+  assert.deepEqual([R.edk.makeable, R.edk.bottleneck.key, R.edk.total], [900, 'S:KT', 1000]);
+  assert.equal(Math.round(R.edk.daysLeft * 10), 333);
+  assert.equal(Math.round(R.edk.ordersLeft), 333);
+  // Ortak hammadde 1000: günlük tüketim a=3×2, b=0,33×2 → %90 / %10 → a 450, b 50 adet
+  assert.deepEqual([R.a.makeable, R.b.makeable], [450, 50]);
+  assert.ok(Math.abs(R.a.daysLeft - R.b.daysLeft) < 1);
+  // Hazır gelen: depodaki hazır ürün + satışa hazır stok
+  assert.deepEqual([R.h.makeable, R.h.readyStock, R.h.total], [0, 70, 100]);
+  assert.deepEqual([R.x.mode, R.x.total, R.x.daysLeft], ['none', 0, Infinity]);
+  assert.equal(components.find((c) => c.key === 'S:HAM').users.length, 2);
+  // Satışı olmayan ortak malzeme: reçete adedine göre eşit
+  const z = computeCapacity({ products, recipes, parts, sales: new Map(), days: 30 });
+  assert.deepEqual(z.rows.filter((r) => ['a', 'b'].includes(r.id)).map((r) => r.makeable), [250, 250]);
+});
+
+await test('Tahmin: geriye dönük test ile yöntem seçimi, haftanın günü etkisi, eğilim, geçmiş tahmin düzeltmesi', async () => {
+  const { forecast, wape, scoreLogs } = await import('../public/assets/js/shared/forecast.js');
+  // Pazar 0, hafta içi 100: haftanın günü yöntemi neredeyse hatasız bilmeli
+  const y = Array.from({ length: 84 }, (_, i) => (i % 7 === 0 ? 0 : 100));
+  const f = forecast(y, 0, 14);
+  assert.ok(f.err < 0.05, 'hata ' + f.err);
+  assert.ok(f.fc[0] < 3, 'pazar ' + f.fc[0]); // 84. gün Pazar
+  assert.ok(Math.abs(f.fc[1] - 100) < 3, 'pzt ' + f.fc[1]);
+  // Artan seri: eğilim yukarı, tahmin son düzeyin altında kalmamalı
+  const up = Array.from({ length: 70 }, (_, i) => 50 + i * 2);
+  const u = forecast(up, 1, 7);
+  assert.ok(u.change14 > 0.1 && u.next7 / 7 > 150, JSON.stringify([u.change14, u.next7]));
+  assert.equal(wape([10, 10], [8, 12]), 0.2);
+  // Kısa geçmiş: son 7 gün ortalaması
+  assert.equal(forecast([5, 5, 5], 0, 3).best, 'ort7');
+  // Geçmiş tahminler hep %20 fazla çıkmış → düzeltme katsayısı ≈ 0,83
+  const add = (d, k) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + k); return t.toISOString().slice(0, 10); };
+  const s = scoreLogs([{ date: '2026-12-01', items: [{ id: 'p', start: '2026-12-01', f: [12, 12, 12, 12] }] }], () => 10, '2026-12-03', add);
+  assert.deepEqual([s.byId.get('p').act, s.byId.get('p').fc], [30, 36]);
+  assert.equal(Math.round(s.byId.get('p').bias * 100), 83);
+  assert.ok(Math.abs(forecast(y, 0, 7, { bias: 0.83 }).fc[1] - 83) < 2);
+});
+
 console.log(`\n${passed} test geçti`);

@@ -854,3 +854,15 @@ html.camx-open, html.camx-open body { overflow: hidden; }
   .row.wrap > .row:has(> .date-in) { flex: 1 1 100%; min-width: 0; flex-wrap: nowrap; }
   .row:has(> .date-in) > .date-in { flex: 1 1 0; min-width: 0; width: auto; }
 }
+
+/* Reçete & Kapasite / Raporlar */
+.cap-bn { color: var(--danger); font-weight: 600; }
+.rp-chart svg { width: 100%; height: auto; display: block; }
+.rp-chart .ln { fill: none; stroke: var(--brand); stroke-width: 2; }
+.rp-chart .ln.fc { stroke: var(--violet); stroke-dasharray: 5 4; }
+.rp-chart .band { fill: var(--violet-50); }
+.rp-chart .today { stroke: var(--muted); stroke-dasharray: 2 3; }
+.ai-out { white-space: normal; line-height: 1.65; background: var(--surface-2, var(--surface-3)); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.ai-out ul { margin: 4px 0 8px 18px; padding: 0; }
+.ai-q { display: flex; gap: 6px; flex-wrap: wrap; }
+.ai-q .btn { white-space: normal; text-align: left; height: auto; min-height: 30px; max-width: 100%; line-height: 1.35; padding-top: 5px; padding-bottom: 5px; }

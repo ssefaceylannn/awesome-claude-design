@@ -20,6 +20,10 @@ export async function getJSON(key, fallback = null) {
 }
 
 export const setJSON = (key, value) => store().setJSON(key, value);
+/** Kaydın sürüm etiketi (içeriği indirmeden); yoksa ya da ortam desteklemiyorsa null */
+export async function getEtag(key) {
+  try { const m = await store().getMetadata(key); return m && m.etag ? m.etag : null; } catch { return null; }
+}
 export const del = (key) => store().delete(key);
 
 export async function listKeys(prefix) {

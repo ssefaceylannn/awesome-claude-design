@@ -243,3 +243,68 @@ export function cellValue(v) {
   }
   return String(v);
 }
+
+/**
+ * Okunan sayfaları birbirine bağla (list: [{ t: {name}, p: parseTab sonucu }]):
+ * katalog sayfasından (SKU + ad, miktarsız) SKU/marka/kategori eşlenir, adı aynı ürünler aynı SKU'yu alır,
+ * başka bir sayfanın kopyası olan hareket sayfası `dupOf` ile işaretlenir (toplamlara katılmaz).
+ */
+export function linkSheets(list, enrich = (m) => m) {
+  const norm = (s) => fold(s).replace(/\s+/g, ' ').trim();
+  const byName = new Map(), bySku = new Map();
+  const put = (x) => {
+    if (!x.name) return;
+    const k = norm(x.name);
+    const cur = byName.get(k) || {};
+    byName.set(k, { sku: cur.sku || x.sku || '', brand: cur.brand || x.brand || '', category: cur.category || x.category || '', unit: cur.unit || x.unit || '' });
+    if (x.sku) { const s2 = String(x.sku).trim().toUpperCase(); const c2 = bySku.get(s2) || {}; bySku.set(s2, { name: c2.name || x.name, brand: c2.brand || x.brand || '', category: c2.category || x.category || '', unit: c2.unit || x.unit || '' }); }
+  };
+  for (const x of list) if (x.p.kind === 'table' && x.p.cols.sku != null && x.p.cols.name != null) {
+    const C = x.p.cols, g = (r, f) => (C[f] == null ? '' : String(r[C[f]] ?? '').trim());
+    for (let i = x.p.headerRow + 1; i < x.p.rows.length; i++) { const r = x.p.rows[i]; if (g(r, 'sku') && g(r, 'name')) put({ sku: g(r, 'sku'), name: g(r, 'name'), brand: g(r, 'brand'), category: g(r, 'category'), unit: g(r, 'unit') }); }
+    x.catalog = true;
+  }
+  for (const x of list) for (const m of x.p.moves) put(m);
+  const fill = (m) => {
+    const k = m.name ? norm(m.name) : '';
+    const a = k ? byName.get(k) : null;
+    const sku = m.sku || (a && a.sku) || '';
+    const b = sku ? bySku.get(String(sku).trim().toUpperCase()) : null;
+    return enrich({ ...m, sku, name: m.name || (b && b.name) || '', brand: m.brand || (a && a.brand) || (b && b.brand) || '', category: m.category || (a && a.category) || (b && b.category) || '', unit: m.unit || (a && a.unit) || (b && b.unit) || '' });
+  };
+  for (const x of list) { x.p.moves = x.p.moves.map(fill); x.p.balances = x.p.balances.map(fill); }
+  const key = (m) => `${m.date}|${itemKey(m)}|${m.in}|${m.out}`;
+  const sets = new Map(list.map((x) => [x, new Set(x.p.moves.map(key))]));
+  for (const x of list) {
+    if (!x.p.moves.length) continue;
+    const host = list.find((y) => y !== x && !y.dupOf && y.p.moves.length >= x.p.moves.length && x.p.moves.every((m) => sets.get(y).has(key(m))));
+    if (host) x.dupOf = host.t.name;
+  }
+  return list;
+}
+
+/**
+ * Ürün başına stok: tablodaki kalan/stok sütunu (sheetBal) + hareketlerden hesaplanan giriş/çıkış/net.
+ * list: kopya olmayan sayfalar; moves: bu sayfaların hareketleri. Tarih filtresinden bağımsızdır.
+ */
+export function sheetStock(list, moves) {
+  const map = new Map();
+  for (const x of list) for (const b of x.p.balances) {
+    const k = itemKey(b);
+    const cur = map.get(k) || { key: k, sku: b.sku, name: b.name, brand: b.brand, category: b.category, unit: b.unit || '', sheetBal: null, sheetIn: null, sheetOut: null, tab: x.t.name };
+    if (b.balance != null) cur.sheetBal = (cur.sheetBal || 0) + b.balance;
+    if (b.in != null) cur.sheetIn = (cur.sheetIn || 0) + b.in;
+    if (b.out != null) cur.sheetOut = (cur.sheetOut || 0) + b.out;
+    map.set(k, cur);
+  }
+  for (const s of summarize(moves)) {
+    const cur = map.get(s.key) || { key: s.key, sku: s.sku, name: s.name, brand: s.brand, category: s.category, unit: '', sheetBal: null };
+    Object.assign(cur, { in: s.in, out: s.out, net: s.in - s.out, last: s.last, lastIn: s.lastIn });
+    cur.name = cur.name || s.name; cur.brand = cur.brand || s.brand; cur.category = cur.category || s.category;
+    map.set(s.key, cur);
+  }
+  for (const m of moves) { const c = map.get(itemKey(m)); if (c && !c.unit && m.unit) c.unit = m.unit; }
+  return [...map.values()];
+}
+/** Anlık stok: tabloda kalan/stok sütunu varsa o, yoksa giriş − çıkış */
+export const currentQty = (x) => (x.sheetBal != null ? x.sheetBal : x.net != null ? x.net : 0);

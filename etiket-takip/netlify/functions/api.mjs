@@ -1,10 +1,10 @@
 // Etiket Takip API — tüm /api/* istekleri buradan geçer.
 import { webcrypto } from 'node:crypto';
 import { COOKIE, getSecret, parseUsers, passwordTag, readCookie, safeEqual, signToken, verifyToken } from '../lib/auth.js';
-import { del, getJSON, listKeys, pmap, setJSON, update } from '../lib/store.js';
+import { del, getEtag, getJSON, listKeys, pmap, setJSON, update } from '../lib/store.js';
 import { fold, hashStr, isYmd, orderKey } from '../../public/assets/js/shared/text.js';
 import { DEFAULT_NOISE } from '../../public/assets/js/shared/matcher.js';
-import { createContext, computeOrder } from '../../public/assets/js/shared/calc.js';
+import { createContext, computeOrder, aggregate } from '../../public/assets/js/shared/calc.js';
 import { parseCsv } from '../../public/assets/js/shared/csv.js';
 import { resolveLevels, sanitizePerms, PAGES } from '../../public/assets/js/shared/pages.js';
 import { readXlsx } from '../lib/xlsx.js';
@@ -348,10 +348,16 @@ const WRITE_PAGES = [
   [/^resend\/done$/, ['resend']],
   [/^inv\/depo\/config$/, ['depo']],
   [/^inv\/envanter\/config$/, ['envanter']],
+  [/^recipes\//, ['capacity']],
 ];
 const READ_PAGES = [
+  [/^stock$/, ['stock', 'capacity']],
   [/^stock/, ['stock']],
+  [/^inv\/depo\/(sheets|config)$/, ['depo', 'capacity']],
   [/^inv\/depo/, ['depo']],
+  [/^recipes$/, ['capacity']],
+  [/^sales\/daily$/, ['reports', 'capacity', 'dashboard']],
+  [/^(forecast\/log|ai\/status)$/, ['reports']],
   [/^inv\/envanter/, ['envanter']],
   [/^(dispatch|batches|batch\/refs)$/, ['upload']],
 ];
@@ -731,6 +737,90 @@ async function fetchSheetCsv(ref) {
   return csv;
 }
 
+// ------------------------------------------------------------------ satış özeti (Raporlar / Kapasite)
+// Her gün için ürün, mağaza ve platform bazında satış özeti. Günün kaydı (etag) ve katalog ayarı değişmedikçe
+// saklanan özet kullanılır (daysum/<gün>); değişince yeniden hesaplanır. Müşteri bilgisi içermez.
+function daySummary(date, day, ctx) {
+  const R = aggregate(day ? day.orders : [], ctx);
+  const p = {};
+  for (const [id, x] of R.products) p[id] = [x.labelUnits + x.campaignUnits, x.orders.size, x.campaignUnits];
+  const st = {};
+  for (const [k, x] of R.stores) st[k] = [x.orders, x.labelUnits + x.campaignUnits, (x.store && x.store.name) || x.sender || '?', x.platform || ''];
+  return { date, has: !!(day && day.orders.length), orders: R.orders, units: R.totalUnits, campaignOrders: R.campaignOrders, archive: !!R.archiveDays, unmatched: [...R.unmatched.values()].reduce((a, u) => a + u.units, 0), p, st };
+}
+async function getSalesDaily(url) {
+  const from = url.searchParams.get('from');
+  const to = url.searchParams.get('to') || from;
+  if (!isYmd(from) || !isYmd(to) || from > to) throw new HttpError(400, 'Geçersiz tarih aralığı');
+  const dates = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    dates.push(d);
+    if (dates.length > 62) throw new HttpError(400, 'Tek istekte en fazla 62 gün');
+  }
+  const config = await getConfig();
+  const ctx = createContext(config);
+  const cfgSig = String(hashStr(JSON.stringify({ p: config.products, a: config.aliases, c: config.campaigns, s: config.stores, t: config.campaignTemplates, st: config.settings && config.settings.brandStores })));
+  const days = await pmap(dates, 12, async (d) => {
+    const etag = await getEtag(`day/${d}`);
+    if (etag) {
+      const c = await getJSON(`daysum/${d}`);
+      if (c && c.sig === etag + '|' + cfgSig) return c.data;
+    }
+    const day = await getJSON(`day/${d}`);
+    const data = daySummary(d, day, ctx);
+    if (etag) { try { await setJSON(`daysum/${d}`, { sig: etag + '|' + cfgSig, data }); } catch { /* özet saklanamazsa da döner */ } }
+    return data;
+  });
+  return json({ days, products: config.products.map((x) => ({ id: x.id, name: x.name, sku: x.sku || '', brand: x.brand || '', category: x.category || '', active: x.active !== false })) });
+}
+
+// ------------------------------------------------------------------ reçeteler (Kapasite): ürünü hazırlamak için gereken depo malzemeleri
+// recipes → { ürünId: { mode: 'made'|'ready'|'skip', parts: [{ key, name, qty }], ready: { key, name } | null, at, by } }
+function cleanRecipe(b) {
+  const mode = ['made', 'ready', 'skip'].includes(b.mode) ? b.mode : 'made';
+  const part = (x) => ({ key: str(x.key, 160), name: str(x.name, 160), qty: Math.round(Math.min(1e6, Math.max(0, Number(x.qty) || 0)) * 1000) / 1000 });
+  const parts = mode === 'made' ? (Array.isArray(b.parts) ? b.parts : []).slice(0, 40).map(part).filter((x) => x.key && x.qty > 0) : [];
+  const ready = b.ready && b.ready.key ? { key: str(b.ready.key, 160), name: str(b.ready.name, 160) } : null;
+  return { mode, parts, ready: mode === 'ready' ? ready : null, note: str(b.note, 300) };
+}
+
+// ------------------------------------------------------------------ yapay zeka (Gemini): yalnızca toplu satış rakamları gönderilir
+const AI_DAILY_LIMIT = 60;
+async function askGemini(user, b) {
+  const key = env('GEMINI_API_KEY');
+  if (!key) throw new HttpError(400, 'Yapay zeka bağlı değil: Netlify → Site configuration → Environment variables bölümüne GEMINI_API_KEY ekleyin (anahtar: aistudio.google.com/apikey)');
+  const q = str(b.question, 1500);
+  if (!q) throw new HttpError(400, 'Soru boş');
+  const data = JSON.stringify(b.data ?? {}).slice(0, 60000);
+  const day = todayTR();
+  let used = 0;
+  await update(`ailimit/${day}`, (cur) => { const c = cur || {}; used = (c[user.u] || 0) + 1; if (used > AI_DAILY_LIMIT) return undefined; c[user.u] = used; return c; }, {});
+  if (used > AI_DAILY_LIMIT) throw new HttpError(429, `Günlük yapay zeka soru sınırı (${AI_DAILY_LIMIT}) doldu`);
+  const model = str(env('GEMINI_MODEL') || 'gemini-2.5-flash', 60).replace(/[^\w.-]/g, '');
+  const system = 'Sen bir e-ticaret satış ve stok analistisin. Türkçe, kısa ve net cevap ver. Yalnızca verilen JSON verisine dayan; veride olmayan şeyi uydurma, emin değilsen söyle. Rakamları Türkçe biçimde yaz (1.234). Tahminlerde aralık ve gerekçe ver; verinin "accuracy" alanındaki geçmiş tahmin başarısını dikkate al. Başlık ve madde işaretleri kullanabilirsin.';
+  let r;
+  try {
+    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: `Soru: ${q}\n\nVeri (JSON):\n${data}` }] }],
+        generationConfig: { temperature: 0.3, maxOutputTokens: 1800, ...(/2\.5-flash/.test(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}) },
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+  } catch { throw new HttpError(504, 'Yapay zeka zamanında cevap vermedi; soruyu kısaltıp tekrar deneyin'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const msg = (j.error && j.error.message) || `HTTP ${r.status}`;
+    throw new HttpError(502, r.status === 400 && /API key/i.test(msg) ? 'Gemini anahtarı geçersiz (GEMINI_API_KEY)' : r.status === 429 ? 'Gemini kullanım sınırı doldu, biraz sonra tekrar deneyin' : 'Yapay zeka hatası: ' + str(msg, 200));
+  }
+  const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((x) => x.text || '').join('').trim();
+  if (!text) throw new HttpError(502, 'Yapay zeka boş cevap döndü');
+  return json({ text, model, used, limit: AI_DAILY_LIMIT });
+}
+
 // ------------------------------------------------------------------ depo / ürün envanter (Google tabloları, yalnızca okuma)
 // depo: kendi tablosu (varsayılan aşağıdaki); envanter: Sipariş Stok Kontrol'ün tablosu. Tablolara hiçbir şey yazılmaz;
 // tablo linkten Excel (.xlsx) olarak indirilir ve tüm sekmeleri tarayıcıda okunur (yedek: sekme başına CSV).
@@ -1026,6 +1116,16 @@ export default async (req) => {
     // Kendi şifresini değiştir (her rol). Netlify'daki USERS değişmez; yeni şifre sitede şifrelenmiş olarak saklanır.
     if (path === 'password' && m === 'POST') return await changePassword(req, user);
     await applyPerms(user, path, m);
+    // Raporlar: yapay zekaya soru ve tahmin kaydı (Raporlar'ı görebilen herkes)
+    if ((path === 'ai/ask' || path === 'forecast/log') && m === 'POST') {
+      if ((user.levels || {}).reports === 'none') throw new HttpError(403, 'Raporlar sayfasına erişim yetkiniz yok');
+      const b = await body(req);
+      if (path === 'ai/ask') return await askGemini(user, b);
+      const date = todayTR();
+      const items = (Array.isArray(b.items) ? b.items : []).slice(0, 80).map((x) => ({ id: str(x.id, 60), method: str(x.method, 30), f: (Array.isArray(x.f) ? x.f : []).slice(0, 31).map((v) => Math.max(0, Math.round(Number(v) || 0))), start: isYmd(x.start) ? x.start : date }));
+      await setJSON(`fclog/${date}`, { date, at: nowIso(), by: user.u, items });
+      return json({ ok: true });
+    }
     if (m !== 'GET') need(user, 'admin', 'personel');
 
     // Menü yetkileri (yalnızca site sahibi görür/düzenler)
@@ -1082,6 +1182,24 @@ export default async (req) => {
     if (path === 'labelnames' && m === 'GET') return json({ names: await getJSON('labelnames', {}) });
     if (path === 'import' && m === 'POST') return await importOrders(req, user);
     if (path === 'orders' && m === 'GET') return await getOrders(url);
+    if (path === 'sales/daily' && m === 'GET') return await getSalesDaily(url);
+    if (path === 'ai/status' && m === 'GET') return json({ enabled: !!env('GEMINI_API_KEY'), model: env('GEMINI_MODEL') || 'gemini-2.5-flash' });
+    if (path === 'forecast/log' && m === 'GET') {
+      const keys = (await listKeys('fclog/')).sort().slice(-60);
+      return json({ logs: (await pmap(keys, 12, (k) => getJSON(k))).filter(Boolean) });
+    }
+    if (path === 'recipes' && m === 'GET') return json({ recipes: await getJSON('recipes', {}) });
+    if (path.startsWith('recipes/') && (m === 'PUT' || m === 'DELETE')) {
+      need(user, 'admin');
+      const pid = decodeURIComponent(path.slice(8));
+      const config = await getConfig();
+      const prod = config.products.find((x) => x.id === pid);
+      if (!prod) throw new HttpError(404, 'Ürün bulunamadı');
+      const rec = m === 'PUT' ? { ...cleanRecipe(await body(req)), at: nowIso(), by: user.u } : null;
+      const all = await update('recipes', (cur) => { const c = cur || {}; if (rec) c[pid] = rec; else delete c[pid]; return c; }, {});
+      await audit(user, 'reçete', `${prod.name}: ${rec ? (rec.mode === 'ready' ? 'hazır geliyor' : rec.mode === 'skip' ? 'takip edilmiyor' : rec.parts.map((x) => `${x.qty}× ${x.name || x.key}`).join(', ')) : 'silindi'}`);
+      return json({ recipes: all });
+    }
     // Stok kontrolü: tablonun KALAN sayfasını CSV olarak okur (yalnızca okuma; tabloya hiçbir şey yazılmaz)
     if (path === 'stock' && m === 'GET') return await getStock(user);
     // ---------------------------------------------------------------- depo / ürün envanter
