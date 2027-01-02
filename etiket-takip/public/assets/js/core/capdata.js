@@ -6,6 +6,7 @@ import { parseCsv } from '../shared/csv.js';
 import { parseStockRows, matchStock } from '../shared/stock.js';
 import { computeCapacity } from '../shared/capacity.js';
 import { autoMatch } from '../shared/automatch.js';
+import { applyRules } from '../shared/caprules.js';
 
 async function loadDepo(force, D) {
   try {
@@ -67,9 +68,10 @@ async function loadSales(D) {
 
 /** Malzeme eşleştirmeleri + depo malzeme stoku + satışa hazır stok + tüm satış geçmişi */
 export async function loadCapacityInputs(force = false) {
-  const D = { recipes: {}, parts: new Map(), partList: [], finished: null, finishedAt: '', depoAt: '', depoWarn: '', stockWarn: '', sales: new Map(), salesDays: 1, salesFrom: '', salesTo: '', dailyOrders: 0, allDays: [], usedDays: [], salesProducts: [], salesError: '', recipeError: '' };
+  const D = { recipes: {}, rules: [], parts: new Map(), partList: [], finished: null, finishedAt: '', depoAt: '', depoWarn: '', stockWarn: '', sales: new Map(), salesDays: 1, salesFrom: '', salesTo: '', dailyOrders: 0, allDays: [], usedDays: [], salesProducts: [], salesError: '', recipeError: '' };
   const r = await api.get('recipes').catch((e) => { D.recipeError = e.message; return { recipes: {} }; });
   D.recipes = r.recipes || {};
+  D.rules = r.rules || [];
   await Promise.all([loadDepo(force, D), loadFinished(D), loadSales(D)]);
   return D;
 }
@@ -81,7 +83,22 @@ export async function loadCapacityInputs(force = false) {
 export function autoRecipes(D) {
   if (!D.partList.length) return {};
   const todo = state.config.products.filter((p) => p.active !== false && !D.recipes[p.id]);
-  return Object.fromEntries(autoMatch(todo, D.partList));
+  const byId = new Map(todo.map((p) => [p.id, p]));
+  // Toplu kurallar (kapak, emniyet bandı, blister adedi…) otomatik eşleşmelere her zaman uygulanır
+  return Object.fromEntries([...autoMatch(todo, D.partList)].map(([id, rec]) => [id, { ...applyRules(rec, byId.get(id), D.rules).rec, auto: true }]));
+}
+
+/** Kuralların kayıtlı eşleştirmelere uygulanması (önizleme): [{ id, product, rec, changes }] — yalnızca değişecek olanlar */
+export function rulesPreview(D) {
+  const P = new Map(state.config.products.map((p) => [p.id, p]));
+  const out = [];
+  for (const [id, rec] of Object.entries(D.recipes)) {
+    const p = P.get(id);
+    if (!p) continue;
+    const r = applyRules(rec, p, D.rules);
+    if (r.changes.length) out.push({ id, product: p, rec: r.rec, changes: r.changes });
+  }
+  return out;
 }
 
 /** Aktif ürünler (ya da eşleştirmesi olanlar) için kapasite hesabı; kayıtlı eşleştirme otomatik öneriden önce gelir */

@@ -783,6 +783,22 @@ function cleanRecipe(b) {
   const ready = b.ready && b.ready.key ? { key: str(b.ready.key, 160), name: str(b.ready.name, 160) } : null;
   return { mode, parts, ready: mode === 'ready' ? ready : null, note: str(b.note, 300) };
 }
+// Toplu malzeme kuralları: "şu malzemeyi kullanan / adında şu kelime geçen ürünlere şunları da ekle, şunun adedini yap"
+// caprules → [{ id, name, when: { type: 'part'|'word', key, name, text }, add: [{ key, name, qty }], set: [{ word, qty }] }]
+function cleanRules(list) {
+  const num = (v) => Math.round(Math.min(1e6, Math.max(0, Number(v) || 0)) * 1000) / 1000;
+  return (Array.isArray(list) ? list : []).slice(0, 60).map((r, i) => {
+    const w = r && r.when ? r.when : {};
+    const type = w.type === 'word' ? 'word' : 'part';
+    return {
+      id: str(r.id, 40) || `k${Date.now().toString(36)}${i}`,
+      name: str(r.name, 120),
+      when: type === 'word' ? { type, text: str(w.text, 80) } : { type, key: str(w.key, 160), name: str(w.name, 160) },
+      add: (Array.isArray(r.add) ? r.add : []).slice(0, 20).map((x) => ({ key: str(x.key, 160), name: str(x.name, 160), qty: num(x.qty) })).filter((x) => x.key && x.qty > 0),
+      set: (Array.isArray(r.set) ? r.set : []).slice(0, 10).map((x) => ({ word: str(x.word, 60), qty: num(x.qty) })).filter((x) => x.word && x.qty > 0),
+    };
+  }).filter((r) => (r.when.type === 'word' ? r.when.text : r.when.key) && (r.add.length || r.set.length));
+}
 
 // ------------------------------------------------------------------ depo / ürün envanter (Google tabloları, yalnızca okuma)
 // depo: kendi tablosu (varsayılan aşağıdaki); envanter: Sipariş Stok Kontrol'ün tablosu. Tablolara hiçbir şey yazılmaz;
@@ -1149,7 +1165,26 @@ export default async (req) => {
       const keys = (await listKeys('fclog/')).sort().slice(-60);
       return json({ logs: (await pmap(keys, 12, (k) => getJSON(k))).filter(Boolean) });
     }
-    if (path === 'recipes' && m === 'GET') return json({ recipes: await getJSON('recipes', {}) });
+    if (path === 'recipes' && m === 'GET') return json({ recipes: await getJSON('recipes', {}), rules: await getJSON('caprules', []) });
+    if (path === 'recipes/_rules' && m === 'PUT') {
+      need(user, 'admin');
+      const rules = cleanRules((await body(req)).rules);
+      await setJSON('caprules', rules);
+      await audit(user, 'malzeme kuralı', `${rules.length} kural kaydedildi`);
+      return json({ rules });
+    }
+    // Kurallar kayıtlı eşleştirmelere toplu uygulanırken: birden çok ürün tek istekte
+    if (path === 'recipes/_bulk' && m === 'POST') {
+      need(user, 'admin');
+      const b = await body(req);
+      const config = await getConfig();
+      const ids = new Set(config.products.map((x) => x.id));
+      const items = Object.entries(b.recipes || {}).filter(([pid]) => ids.has(pid)).slice(0, 1000);
+      const at = nowIso();
+      const all = await update('recipes', (cur) => { const c = cur || {}; for (const [pid, r] of items) c[pid] = { ...cleanRecipe(r), at, by: user.u }; return c; }, {});
+      await audit(user, 'malzeme eşleştirme', `${items.length} ürüne toplu kural uygulandı`);
+      return json({ recipes: all });
+    }
     if (path.startsWith('recipes/') && (m === 'PUT' || m === 'DELETE')) {
       need(user, 'admin');
       const pid = decodeURIComponent(path.slice(8));

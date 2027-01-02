@@ -222,10 +222,10 @@ export async function downloadWorkbook(data) {
   // --- Stok ve kapasite (A35:D44)
   band(R, 'A35:D35', '=IF($B$5="Tümü","STOK VE KAPASİTE  ·  bir ürün seçin","STOK VE KAPASİTE  ·  "&$B$5&", bugün")');
   const pick = (c) => `IF($B$5="Tümü","",IFERROR(IF(INDEX(${V}$${c}$${P_START}:$${c}$${P_START + P_N - 1},MATCH($B$5,${PL},0))="","",INDEX(${V}$${c}$${P_START}:$${c}$${P_START + P_N - 1},MATCH($B$5,${PL},0))),""))`;
-  [['Hazırlama şekli', 'N'], ['Satışa hazır stok (adet)', 'I', NUM], ['Malzemelerle yapılabilecek (adet)', 'J', NUM], ['Toplam (hazır + yapılabilir)', 'G', NUM, true], ['Günde ortalama satış (tüm geçmiş)', 'K', NUM], ['Stok kaç gün yeter?', 'L', NUM, true], ['Tahmini tükenme tarihi', 'M', DATE], ['Kaç sipariş karşılar?', 'H', NUM]]
+  [['Hazırlama şekli', 'N'], ['Satışa hazır stok (adet)', 'I', NUM], ['Malzemelerle yapılabilecek (adet)', 'J', NUM], ['Toplam (hazır + yapılabilir)', 'G', NUM, true], ['Günde ortalama satış (tüm geçmiş)', 'K', NUM], ['Stok kaç gün yeter?', 'L', NUM, true], ['Tahmini tükenme tarihi', 'M', DATE]]
     .forEach(([l, c, fmt, bold], i) => { const r = 36 + i; put(R, `A${r}`, l); R.mergeCells(`B${r}:D${r}`); put(R, `B${r}`, '=' + pick(c), { fmt, bold: !!bold, align: 'left' }); });
-  R.mergeCells('A44:D44');
-  put(R, 'A44', '=IF($B$5="Tümü","Tümü seçiliyken bu bölüm boş kalır; tüm ürünler için Kapasite sayfasına bakın.","Malzeme ayrıntısı sitede: Malzeme & Kapasite.")', { color: C.muted });
+  R.mergeCells('A43:D43');
+  put(R, 'A43', '=IF($B$5="Tümü","Tümü seçiliyken bu bölüm boş kalır; tüm ürünler için Kapasite sayfasına bakın.","Malzeme ayrıntısı sitede: Malzeme & Kapasite.")', { color: C.muted });
 
   // --- Haftanın günleri (E39:G47)
   band(R, 'E39:G39', '=IF($B$5="Tümü","HAFTANIN GÜNLERİ  ·  o gün ortalama kaç sipariş geliyor?","HAFTANIN GÜNLERİ  ·  o gün ortalama kaç adet satılıyor?")');
@@ -236,7 +236,7 @@ export async function downloadWorkbook(data) {
     put(R, `F${r}`, `=IFERROR(IF(${isAll},SUMIFS(${V}$H:$H,${V}$A:$A,"${T.day}",${rng()},${V}$O:$O,${k}),SUMIFS(${V}$G:$G,${V}$A:$A,"${T.sale}",${V}$C:$C,${sel},${rng()},${V}$O:$O,${k}))/COUNTIFS(${V}$A:$A,"${T.day}",${rng()},${V}$O:$O,${k}),0)`, { fmt: DEC });
     put(R, `G${r}`, `=IFERROR(REPT("█",ROUND(F${r}/MAX($F$41:$F$47)*15,0)),"")`, { color: C.green });
   });
-  finish(R, 47, 7, ['A3:G3', 'A9:G9', 'A18:D18', 'E24:G25', 'A34:D34', 'E38:G38', 'A45:D47']);
+  finish(R, 47, 7, ['A3:G3', 'A9:G9', 'A18:D18', 'E24:G25', 'A34:D34', 'E38:G38', 'A44:D47']);
 
   // ================================================================ Tahmin
   const TH = wb.addWorksheet('Tahmin', { views: [{ state: 'frozen', ySplit: 4, xSplit: 1, showGridLines: false }], properties: { tabColor: { argb: C.purple } } });
@@ -299,21 +299,21 @@ export async function downloadWorkbook(data) {
 
   // ================================================================ Kapasite
   const KP = wb.addWorksheet('Kapasite', { views: [{ state: 'frozen', ySplit: 2, xSplit: 1 }] });
-  KP.columns = [{ width: 36 }, { width: 24 }, { width: 14 }, { width: 18 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 16 }, { width: 18 }];
-  band(KP, 'A1:I1', `="STOK VE KAPASİTE  ·  "&IF(ISNUMBER(${V}B${G_ROW}),TEXT(${V}B${G_ROW},"dd.mm.yyyy"),"")&"   ·   kırmızı: 14 günden az yeter, sarı: 30 günden az yeter"`, C.dark);
-  heads(KP, 2, ['Ürün', 'Hazırlama şekli', 'Satışa hazır stok', 'Malzemelerle yapılabilecek', 'Toplam', 'Günde ortalama satış', 'Kaç gün yeter', 'Tahmini tükenme', 'Kaç sipariş karşılar']);
-  const kc = [['B', 'N'], ['C', 'I', NUM], ['D', 'J', NUM], ['E', 'G', NUM], ['F', 'K', NUM], ['G', 'L', NUM], ['H', 'M', DATE], ['I', 'H', NUM]];
+  KP.columns = [{ width: 36 }, { width: 24 }, { width: 14 }, { width: 18 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 16 }];
+  band(KP, 'A1:H1', `="STOK VE KAPASİTE  ·  "&IF(ISNUMBER(${V}B${G_ROW}),TEXT(${V}B${G_ROW},"dd.mm.yyyy"),"")&"   ·   kırmızı: 14 günden az yeter, sarı: 30 günden az yeter"`, C.dark);
+  heads(KP, 2, ['Ürün', 'Hazırlama şekli', 'Satışa hazır stok', 'Malzemelerle yapılabilecek', 'Toplam', 'Günde ortalama satış', 'Kaç gün yeter', 'Tahmini tükenme']);
+  const kc = [['B', 'N'], ['C', 'I', NUM], ['D', 'J', NUM], ['E', 'G', NUM], ['F', 'K', NUM], ['G', 'L', NUM], ['H', 'M', DATE]];
   for (let i = 0; i < nProd; i++) {
     const r = i + 3, vr = P_START + i;
     put(KP, `A${r}`, `=IF(${V}$A${vr}="${T.product}",${V}C${vr},"")`);
     for (const [c, vc, fmt] of kc) put(KP, `${c}${r}`, `=IF(OR($A${r}="",${V}${vc}${vr}=""),"",${V}${vc}${vr})`, { fmt, bold: c === 'E' || c === 'G' });
   }
-  KP.autoFilter = { from: 'A2', to: 'I2' };
+  KP.autoFilter = { from: 'A2', to: 'H2' };
   KP.addConditionalFormatting({ ref: `G3:G${nProd + 2}`, rules: [
     { type: 'expression', priority: 1, formulae: ['AND(ISNUMBER(G3),G3<14)'], style: { font: { color: { argb: C.red }, bold: true }, fill: fill(C.redBg) } },
     { type: 'expression', priority: 2, formulae: ['AND(ISNUMBER(G3),G3<30)'], style: { fill: fill(C.yellow) } },
   ] });
-  finish(KP, nProd + 2, 9);
+  finish(KP, nProd + 2, 8);
 
   // ================================================================ Mağazalar
   const M = wb.addWorksheet('Mağazalar', { views: [{ state: 'frozen', ySplit: 2, xSplit: 1 }] });

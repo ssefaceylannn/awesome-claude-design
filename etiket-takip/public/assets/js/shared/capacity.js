@@ -1,9 +1,9 @@
 // Kapasite hesabı (yalnızca bilgi): ürünlere eşleştirilen malzemeler + depo malzeme stokları + satış hızı →
 // yapılabilecek adet, anlık stok, toplam, kaç gün / kaç sipariş yeter. Hiçbir yere yazmaz, stok düşmez.
 //
-// Ortak malzeme: bir malzeme birden çok ürüne eşleştirildiyse stok, ürünlerin günlük tüketimine
-// (günlük satış × ürün başına adet) oranla paylaştırılır. Böylece çok satan ürün malzemenin büyük kısmını alır
-// ve hepsi yaklaşık aynı anda tükenir. Hiç satışı yoksa ürün başına adede göre eşit paylaştırılır.
+// Ortak malzeme: bir malzeme birden çok ürüne eşleştirildiyse her ürün için stoğun TAMAMI sayılır
+// (ör. 200.000 adet 250 ml şişe, onu kullanan her ürün için 200.000). Paylaştırma yapılmaz.
+// Malzemenin kendi "kaç gün yeter" bilgisi (Malzemeler sekmesi) ise tüm ürünlerin toplam tüketimine göredir.
 
 const pos = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 
@@ -38,15 +38,10 @@ export function computeCapacity({ products, recipes = {}, parts = new Map(), fin
   for (const [key, list] of users) {
     const st = parts.get(key);
     const stock = pos(st ? st.qty : 0);
-    const w = list.map((u) => u.r.daily * u.qty);
-    const sum = w.reduce((a, b) => a + b, 0);
-    const wq = list.map((u) => u.qty);
-    const sumQ = wq.reduce((a, b) => a + b, 0);
     const use = list.reduce((a, u) => a + u.r.daily * u.qty, 0);
-    list.forEach((u, i) => {
-      const share = sum > 0 ? w[i] / sum : wq[i] / sumQ;
-      const alloc = stock * share;
-      u.r.items.push({ key, name: (st && st.name) || key, unit: (st && st.unit) || '', qty: u.qty, stock, found: !!st, share, alloc, can: Math.floor(alloc / u.qty + 1e-9), solo: Math.floor(stock / u.qty + 1e-9), shared: list.length > 1 });
+    list.forEach((u) => {
+      const can = Math.floor(stock / u.qty + 1e-9);
+      u.r.items.push({ key, name: (st && st.name) || key, unit: (st && st.unit) || '', qty: u.qty, stock, found: !!st, share: 1, alloc: stock, can, solo: can, shared: list.length > 1, users: list.length });
     });
     components.push({ key, name: (st && st.name) || key, unit: (st && st.unit) || '', stock, found: !!st, users: list.map((u) => ({ id: u.r.id, qty: u.qty })), perDay: use, days: use > 0 ? stock / use : Infinity });
   }

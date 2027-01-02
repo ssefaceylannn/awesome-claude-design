@@ -5,7 +5,9 @@
 // Kural: malzeme adından marka, boyut/sayı ve ambalaj türü kelimeleri ("etiket", "kutu", "kapak"…) çıkarılınca
 // kalan kelimeler, ürün adının (marka ve boyut çıkarılmış) kelimeleriyle BİREBİR aynı olmalı. Böylece
 // "Coconut Mix", "COCONUT SHOT ETİKET" ya da "COCONUT MİX ŞEKERSİZ ETİKET" ile eşleşmez.
-// Şişe, kapak gibi adında ürün geçmeyen ortak malzemeler eşleşmez; kullanıcı kendisi ekler.
+// Şişe: ürüne özel malzeme bulunan ürünlere, ürün adındaki/SKU'sundaki boyuta göre (ör. 250 ml) o boyuttaki şişe,
+// "shot" ürünlerine shot şişesi eklenir. Aynı boyutta birden çok şişe varsa (ör. yeşil / şeffaf) stoğu çok olan
+// seçilir. Kapak gibi diğer ortak malzemeler eklenmez; kullanıcı kendisi ekler.
 // Adet: ürün başına 1. Ürün adında/SKU'sunda paket adedi varsa (ör. "10'lu", "10AD") etiket, şişe gibi tekil
 // malzemeler için o sayı, kutu/koli/poşet ve kendi adında adet yazan malzemeler (ör. "10'LU KUTU") için 1.
 // Depoda "hazır ürün" olarak tutulan kalem ürünle aynı adı taşıyorsa "Hazır alınıyor" önerilir.
@@ -22,6 +24,16 @@ const RAW_UNIT = /^(kg|gr|g|lt|l|litre|mt|m|metre)$/;
 const SIZE = /^\d+(\.\d+)?(ml|g|gr|cc|cl|l|lt|kg|mm|cm|li|lu|ad|adet|x\d+.*)?$/;
 
 const words = (s) => fold(s).split(' ').filter(Boolean);
+const CONTAINER = new Set(['sise', 'sisesi', 'kavanoz']);
+const NOT_CONTAINER = new Set(['kapak', 'kapagi', 'kpk', 'etiket', 'etiketi', 'tipa', 'pompa', 'baslik', 'kutu', 'koli', 'strafor', 'govde']);
+/** Kelimelerdeki hacim (ml olarak): "250ml", "330cc", "1000ml" */
+function volume(w) {
+  for (const t of w) {
+    const m = t.match(/^(\d+(?:\.\d+)?)(ml|cc|cl|l|lt)$/);
+    if (m) return Math.round(Number(m[1]) * (m[2] === 'cl' ? 10 : m[2] === 'l' || m[2] === 'lt' ? 1000 : 1));
+  }
+  return 0;
+}
 
 /** Metinden bilinen marka adlarını (tam kelime dizisi olarak) çıkar */
 function stripBrands(w, brands) {
@@ -41,6 +53,19 @@ function packCount(p) {
   return v >= 2 && v <= 200 ? v : 1;
 }
 
+/** Ürünün şişesi: "shot" ürünlerinde shot şişesi, değilse ürün adındaki/SKU'sundaki hacimde şişe (stoğu en çok olan) */
+function bottleFor(p, bottles) {
+  const w = [...words(p.name), ...words(p.sku || '')];
+  const pb = fold(p.brand || '');
+  const ml = volume(w);
+  const shot = w.includes('shot');
+  let list = bottles.filter((b) => !pb || !b.brand || b.brand === pb || b.brand === 'markasiz');
+  if (shot) list = list.filter((b) => b.shot && (!ml || !b.ml || b.ml === ml));
+  else if (ml) list = list.filter((b) => !b.shot && b.ml === ml);
+  else return null;
+  return list.reduce((a, b) => (!a || (b.x.qty || 0) > (a.x.qty || 0) ? b : a), null);
+}
+
 /**
  * products: [{ id, name, brand, sku }], parts: [{ key, name, brand, category, unit, qty }]
  * Dönüş: Map(ürünId → { mode, parts: [{ key, name, qty }], ready, note: '', auto: true })
@@ -48,10 +73,14 @@ function packCount(p) {
 export function autoMatch(products, parts) {
   const brands = [...new Set([...products.map((p) => p.brand), ...parts.map((x) => x.brand)].map((b) => fold(b || '')).filter((b) => b && b !== 'markasiz'))]
     .map((b) => b.split(' ')).sort((a, b) => b.length - a.length);
-  const made = new Map(), ready = new Map();
+  const made = new Map(), ready = new Map(), bottles = [];
   for (const x of parts) {
     if (!x || !x.name || RAW_CAT.test(fold(x.category || '')) || RAW_UNIT.test(fold(x.unit || ''))) continue;
     const w = stripBrands(words(x.name), brands);
+    if (w.some((t) => CONTAINER.has(t)) && !w.some((t) => NOT_CONTAINER.has(t))) {
+      bottles.push({ x, ml: volume(w), shot: w.includes('shot'), brand: fold(x.brand || '') });
+      continue;
+    }
     const isReady = /\burun\b/.test(fold(x.category || '')) || /hazir urun|hazir kutulu/.test(fold(x.name));
     const type = w.filter((t) => PACK.has(t));
     const rest = w.filter((t) => !PACK.has(t) && !QUAL.has(t) && !SIZE.test(t) && (!isReady || !READY_WORDS.has(t)));
@@ -85,7 +114,10 @@ export function autoMatch(products, parts) {
     for (const m of list) { const cur = byType.get(m.type); if (!cur || (m.x.qty || 0) > (cur.x.qty || 0)) byType.set(m.type, m); }
     const n = packCount(p);
     const chosen = [...byType.values()].sort((a, b) => a.type.localeCompare(b.type));
-    out.set(p.id, { mode: 'made', parts: chosen.map((m) => ({ key: m.x.key, name: m.x.name, qty: m.perPack || m.ownCount ? 1 : n })), ready: null, note: '', auto: true });
+    const res = chosen.map((m) => ({ key: m.x.key, name: m.x.name, qty: m.perPack || m.ownCount ? 1 : n }));
+    const b = bottleFor(p, bottles);
+    if (b) res.push({ key: b.x.key, name: b.x.name, qty: n });
+    out.set(p.id, { mode: 'made', parts: res, ready: null, note: '', auto: true });
   }
   return out;
 }

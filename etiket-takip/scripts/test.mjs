@@ -731,7 +731,7 @@ await test('Menü yetkileri: özel ayar yoksa rol kuralları aynen, varsa sayfa 
   assert.ok(Object.values(O).every((v) => v === 'edit'));
 });
 
-await test('Kapasite: reçete, yapılabilecek adet, ortak malzeme satış oranına göre, kaç gün/sipariş yeter', async () => {
+await test('Kapasite: malzemeler, yapılabilecek adet, ortak malzemede stoğun tamamı her ürüne, kaç gün/sipariş yeter', async () => {
   const { computeCapacity } = await import('../public/assets/js/shared/capacity.js');
   const products = [{ id: 'edk', name: 'Örnek EDK' }, { id: 'a', name: 'Çok satan' }, { id: 'b', name: 'Az satan' }, { id: 'h', name: 'Hazır içecek' }, { id: 'x', name: 'Reçetesiz' }];
   const recipes = {
@@ -749,16 +749,17 @@ await test('Kapasite: reçete, yapılabilecek adet, ortak malzeme satış oranı
   assert.deepEqual([R.edk.makeable, R.edk.bottleneck.key, R.edk.total], [900, 'S:KT', 1000]);
   assert.equal(Math.round(R.edk.daysLeft * 10), 333);
   assert.equal(Math.round(R.edk.ordersLeft), 333);
-  // Ortak hammadde 1000: günlük tüketim a=3×2, b=0,33×2 → %90 / %10 → a 450, b 50 adet
-  assert.deepEqual([R.a.makeable, R.b.makeable], [450, 50]);
-  assert.ok(Math.abs(R.a.daysLeft - R.b.daysLeft) < 1);
+  // Ortak malzeme 1000, ürün başına 2: paylaştırma yok, her ürün için 500
+  assert.deepEqual([R.a.makeable, R.b.makeable], [500, 500]);
+  // Malzemenin kendi süresi toplam tüketime göre: 1000 / (3×2 + 0,333×2) = 150 gün
+  assert.equal(Math.round(components.find((c) => c.key === 'S:HAM').days), 150);
   // Hazır gelen: depodaki hazır ürün + satışa hazır stok
   assert.deepEqual([R.h.makeable, R.h.readyStock, R.h.total], [0, 70, 100]);
   assert.deepEqual([R.x.mode, R.x.total, R.x.daysLeft], ['none', 0, Infinity]);
   assert.equal(components.find((c) => c.key === 'S:HAM').users.length, 2);
-  // Satışı olmayan ortak malzeme: reçete adedine göre eşit
+  // Satış olmasa da aynı: stoğun tamamı
   const z = computeCapacity({ products, recipes, parts, sales: new Map(), days: 30 });
-  assert.deepEqual(z.rows.filter((r) => ['a', 'b'].includes(r.id)).map((r) => r.makeable), [250, 250]);
+  assert.deepEqual(z.rows.filter((r) => ['a', 'b'].includes(r.id)).map((r) => r.makeable), [500, 500]);
 });
 
 await test('Tahmin: geriye dönük test ile yöntem seçimi, haftanın günü etkisi, eğilim, geçmiş tahmin düzeltmesi', async () => {
@@ -845,14 +846,17 @@ await test('otomatik malzeme eşleştirme: ad birebir, marka/boyut/ambalaj kelim
     { key: 'c1', name: 'ÖRNEKMARKA ÇAY KUTU', brand: 'ÖRNEKMARKA', category: 'KUTU', unit: 'ADET', qty: 10 },
     { key: 'c2', name: 'ÖRNEKMARKA ÇAY ESKİ KUTU', brand: 'ÖRNEKMARKA', category: 'KUTU', unit: 'ADET', qty: 99 },
     { key: 'd1', name: '250 ml ŞEFFAF ŞİŞE', brand: 'ÖRNEKMARKA', category: 'ŞİŞE', unit: 'ADET', qty: 999 },
+    { key: 'd0', name: '250 ml YEŞİL ŞİŞE', brand: 'ÖRNEKMARKA', category: 'ŞİŞE', unit: 'ADET', qty: 10 },
+    { key: 'd2', name: '50 ml SHOT PET ŞİŞE', brand: 'ÖRNEKMARKA', category: 'PET ŞİŞE', unit: 'ADET', qty: 500 },
+    { key: 'd3', name: 'ÖRNEKMARKA SİYAH ŞİŞE KAPAĞI', brand: 'ÖRNEKMARKA', category: 'KAPAK', unit: 'ADET', qty: 500 },
     { key: 'e1', name: 'NANE ÖZÜ', brand: 'MARKASIZ', category: 'HAMMADDE', unit: 'KG', qty: 5 },
     { key: 'f1', name: 'DİĞERMARKA LİMON ETİKET', brand: 'DİĞERMARKA', category: 'ETİKET', unit: 'ADET', qty: 5 },
     { key: 'f2', name: 'ÖRNEKMARKA LİMON ETİKET', brand: 'ÖRNEKMARKA', category: 'ETİKET', unit: 'ADET', qty: 5 },
     { key: 'g1', name: 'ÖRNEKMARKA KREM ( HAZIR ÜRÜN )', brand: 'ÖRNEKMARKA', category: 'ÜRÜN', unit: 'ADET', qty: 7 },
   ];
   const one = (p) => autoMatch([p], parts).get(p.id);
-  assert.deepEqual(one({ id: 'x', name: 'Nane Mix 250 ml', brand: 'Örnekmarka' }).parts.map((x) => [x.key, x.qty]), [['a1', 1], ['a2', 1]]);
-  assert.deepEqual(one({ id: 'x', name: 'Nane Shot', brand: 'Örnekmarka', sku: 'SHT-10AD' }).parts.map((x) => [x.key, x.qty]), [['a3', 10], ['b1', 1]]);
+  assert.deepEqual(one({ id: 'x', name: 'Nane Mix 250 ml', brand: 'Örnekmarka' }).parts.map((x) => [x.key, x.qty]), [['a1', 1], ['a2', 1], ['d1', 1]]); // şişe: boyuta göre, stoğu çok olan
+  assert.deepEqual(one({ id: 'x', name: 'Nane Shot', brand: 'Örnekmarka', sku: 'SHT-10AD' }).parts.map((x) => [x.key, x.qty]), [['a3', 10], ['b1', 1], ['d2', 10]]); // shot: 10'lu paket → 10 şişe
   assert.deepEqual(one({ id: 'x', name: 'Örnekmarka Çay', brand: '' }).parts.map((x) => x.key), ['c2']); // aynı tür: stoğu çok olan
   assert.equal(one({ id: 'x', name: 'Şeffaf Su', brand: 'Örnekmarka' }), undefined);
   assert.equal(one({ id: 'x', name: 'Limon', brand: '' }), undefined); // iki farklı marka: belirsiz
@@ -861,6 +865,24 @@ await test('otomatik malzeme eşleştirme: ad birebir, marka/boyut/ambalaj kelim
   assert.equal(k.mode, 'ready'); assert.equal(k.ready.key, 'g1'); assert.ok(k.auto);
   // aynı adlı iki ürün: önerilmez
   assert.equal(autoMatch([{ id: 'p', name: 'Nane Mix' }, { id: 'q', name: 'Nane Mix 500 ml' }], parts).size, 0);
+});
+
+await test('toplu malzeme kuralları: malzemeye göre (adet çarpılır), kelimeye göre, adet değiştirme', async () => {
+  const { applyRules } = await import('../public/assets/js/shared/caprules.js');
+  const rules = [
+    { when: { type: 'part', key: 'SHOT' }, add: [{ key: 'SK', name: 'Shot kapak', qty: 1 }], set: [] },
+    { when: { type: 'part', key: 'SISE' }, add: [{ key: 'K31', name: '31 mm kapak', qty: 1 }], set: [] },
+    { when: { type: 'word', text: 'blister' }, add: [{ key: 'BANT', name: 'Emniyet bandı', qty: 1 }], set: [{ word: 'blister', qty: 4 }] },
+  ];
+  const shot = applyRules({ mode: 'made', parts: [{ key: 'ET', name: 'Nane shot etiket', qty: 10 }, { key: 'SHOT', name: '50 ml shot şişe', qty: 10 }] }, { name: 'Nane Shot' }, rules);
+  assert.deepEqual(shot.rec.parts.map((x) => [x.key, x.qty]), [['ET', 10], ['SHOT', 10], ['SK', 10]]);
+  const kap = applyRules({ mode: 'made', parts: [{ key: 'BL', name: 'Örnek blister', qty: 1 }, { key: 'KT', name: 'Örnek kutu', qty: 1 }] }, { name: 'Örnek' }, rules);
+  assert.deepEqual(kap.rec.parts.map((x) => [x.key, x.qty]), [['BL', 4], ['KT', 1], ['BANT', 1]]);
+  // zaten olan malzeme tekrar eklenmez; hazır alınan ürüne dokunulmaz
+  const again = applyRules(kap.rec, { name: 'Örnek' }, rules);
+  assert.equal(again.changes.length, 0);
+  const rd = { mode: 'ready', parts: [], ready: { key: 'H' } };
+  assert.equal(applyRules(rd, { name: 'Blister' }, rules).rec, rd);
 });
 
 console.log(`\n${passed} test geçti`);
